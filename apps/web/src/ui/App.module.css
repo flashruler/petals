@@ -1,0 +1,109 @@
+:global(*) { box-sizing: border-box; }
+:global(body) { margin: 0; background: #f7f7f4; color: #20251f; font-family: "DM Sans", sans-serif; font-size: 14px; }
+:global(button), :global(input), :global(textarea), :global(select) { font: inherit; }
+:global(button), :global(a), :global(select) { -webkit-tap-highlight-color: transparent; }
+.appShell { min-height: 100vh; }
+.topbar { height: 68px; padding: 0 clamp(22px, 5vw, 76px); display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e7e8e1; background: #fbfbf9; }
+.brand { display: inline-flex; align-items: center; gap: 9px; color: #20251f; text-decoration: none; font-size: 21px; font-weight: 700; letter-spacing: -1px; }
+.brandMark { color: #4c885a; font-size: 24px; }
+.topbar nav { display: flex; gap: 28px; align-items: center; }
+.topbar nav a, .backLink { text-decoration: none; color: #69736b; font-size: 13px; font-weight: 600; }
+.topbar nav a:hover, .backLink:hover { color: #273f2d; }
+.topbar nav .newLink { color: #fff; background: #2f6540; border-radius: 7px; padding: 9px 13px; }
+.main { max-width: 1440px; padding: 52px clamp(22px, 5vw, 76px) 80px; margin: auto; }
+.pageHeading, .runHeading { display: flex; justify-content: space-between; gap: 24px; align-items: end; margin-bottom: 34px; }
+.pageHeading h1, .formPage h1, .runHeading h1 { font-size: clamp(28px, 3.5vw, 40px); line-height: 1.15; letter-spacing: -1.3px; margin: 0 0 8px; }
+.eyebrow { font: 500 10px "DM Mono", monospace; color: #849187; letter-spacing: 1.1px; margin: 0 0 11px; }
+.muted { color: #7d877e; margin: 0; line-height: 1.6; }
+.primaryLink, .primaryButton { display: inline-flex; justify-content: center; align-items: center; gap: 10px; border: 0; border-radius: 7px; background: #2f6540; color: white; font-size: 13px; font-weight: 600; text-decoration: none; padding: 11px 16px; cursor: pointer; }
+.primaryLink:hover, .primaryButton:hover:not(:disabled) { background: #245432; }
+.primaryButton:disabled, .secondaryButton:disabled, .stopButton:disabled { cursor: wait; opacity: .55; }
+.runTable { border: 1px solid #e6e8e0; background: #fff; border-radius: 10px; overflow: hidden; }
+.tableHead, .runRow { display: grid; grid-template-columns: minmax(200px, 2fr) minmax(120px, 1fr) minmax(100px, .8fr) minmax(110px, .8fr) 100px; gap: 18px; align-items: center; padding: 15px 20px; }
+.tableHead { background: #fbfcfa; color: #929a91; font: 500 10px "DM Mono", monospace; letter-spacing: .8px; border-bottom: 1px solid #e9ebe6; }
+.runRow { min-height: 60px; color: #576258; text-decoration: none; border-bottom: 1px solid #eff0ec; font-size: 13px; }
+.runRow:last-child { border-bottom: 0; }
+.runRow:hover { background: #f9fbf8; }
+.runRow strong { color: #29342a; font-weight: 600; }
+.runRow time { color: #879087; font-size: 12px; }
+.statusPill { display: inline-flex; align-items: center; width: fit-content; border-radius: 20px; background: #eef0ec; color: #636c63; padding: 4px 8px; text-transform: capitalize; font: 500 10px "DM Mono", monospace; white-space: nowrap; }
+.status_running, .status_in_progress { color: #966723; background: #fff2d8; }
+.status_succeeded, .status_accepted { color: #39744a; background: #e7f3e8; }
+.status_failed, .status_exhausted, .status_needs_input, .status_needs_user_in_t3 { color: #a34a40; background: #fbe9e5; }
+.status_stopped, .status_pending, .status_skipped { color: #70786f; background: #eef0ec; }
+.emptyState { margin: 68px auto; max-width: 360px; text-align: center; color: #7d877e; }
+.emptyIcon { display: inline-grid; place-items: center; width: 48px; height: 48px; border-radius: 14px; background: #eaf2e9; color: #4b8558; font-size: 24px; }
+.emptyState h2 { color: #303a31; font-size: 19px; margin: 15px 0 6px; }
+.emptyState p { margin: 0 0 16px; }
+.emptyState a, .threadLink { color: #39744a; font-weight: 600; text-decoration: none; }
+.loading { color: #778177; }
+.error { color: #a1443b; background: #fff1ee; padding: 11px 14px; border-radius: 7px; margin: 14px 0; }
+.formPage { max-width: 620px; margin: 0 auto; }
+.formPage > .muted { margin-bottom: 30px; }
+.issueForm { padding: 25px; border: 1px solid #e5e8e1; background: #fff; border-radius: 10px; display: grid; gap: 10px; }
+.issueForm label, .approvalCard label { color: #48534a; font-size: 12px; font-weight: 600; margin-top: 5px; }
+.issueForm input, .issueForm textarea, .issueForm select, .approvalCard textarea { width: 100%; border: 1px solid #dfe3dc; background: #fdfdfc; color: #273128; border-radius: 6px; outline: none; padding: 10px 11px; }
+.issueForm input:focus, .issueForm textarea:focus, .issueForm select:focus, .approvalCard textarea:focus { border-color: #6b9a73; box-shadow: 0 0 0 3px #e9f2e9; }
+.issueForm textarea, .approvalCard textarea { resize: vertical; line-height: 1.5; }
+.issueForm input::placeholder, .issueForm textarea::placeholder, .approvalCard textarea::placeholder { color: #a4aaa3; }
+.formActions { display: flex; justify-content: space-between; align-items: center; padding-top: 14px; }
+.formActions a { color: #788078; text-decoration: none; }
+.backLink { display: inline-block; margin-bottom: 23px; }
+.runHeading { align-items: start; margin-bottom: 24px; }
+.runHeading .muted { max-width: 720px; white-space: pre-wrap; }
+.runControls { display: flex; align-items: center; gap: 10px; }
+.stopButton { border: 1px solid #e2c3bc; background: #fff; color: #a34a40; border-radius: 7px; padding: 8px 13px; cursor: pointer; }
+.needsYou { display: flex; justify-content: space-between; align-items: center; gap: 16px; background: #fff6e7; border: 1px solid #f1dfbd; border-radius: 8px; padding: 13px 16px; margin: 20px 0; }
+.needsYou strong { color: #845d22; }
+.needsYou p { margin: 4px 0 0; color: #806e4e; }
+.liveNotice { color: #866626; font-size: 12px; margin: 12px 0; }
+.pipeline { display: flex; align-items: stretch; gap: 13px; overflow-x: auto; padding: 5px 2px 20px; }
+.stageColumn, .doneColumn { flex: 0 0 230px; min-height: 390px; padding: 13px; border: 1px solid #e5e8e2; background: #f1f3ef; border-radius: 10px; }
+.doneColumn { flex-basis: 180px; background: #f5f6f2; }
+.stageHeading { min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.stageHeading > div { display: flex; gap: 9px; align-items: center; }
+.stageIndex { color: #9aa49b; font: 500 10px "DM Mono", monospace; }
+.stageHeading h2 { font-size: 15px; letter-spacing: -.2px; margin: 0; }
+.stageDot { width: 8px; height: 8px; border-radius: 50%; background: #b8c0b7; }
+.dot_in_progress { background: #d9a648; box-shadow: 0 0 0 3px #f5e8cc; }
+.dot_succeeded { background: #58a26a; box-shadow: 0 0 0 3px #dceede; }
+.dot_failed, .dot_needs_you { background: #d46d5d; box-shadow: 0 0 0 3px #f6dfda; }
+.dot_stopped { background: #889188; box-shadow: 0 0 0 3px #e2e6e0; }
+.stageStatus { min-height: 17px; margin: 2px 0 12px 25px; font: 10px "DM Mono", monospace; color: #919a91; text-transform: capitalize; }
+.actionCard { display: grid; gap: 9px; background: #fff; border: 1px solid #e5e8e2; border-radius: 8px; padding: 12px; margin-bottom: 9px; box-shadow: 0 2px 4px #26362608; }
+.cardTitle { display: flex; justify-content: space-between; align-items: start; gap: 6px; color: #364137; font-size: 12px; }
+.cardTitle .statusPill { font-size: 9px; }
+.cardMeta { margin: 0; color: #899189; font: 10px "DM Mono", monospace; }
+.cardSummary, .errorText { margin: 0; color: #647064; line-height: 1.5; font-size: 12px; }
+.errorText { color: #a34a40; }
+.threadLink { font-size: 11px; }
+.threadFallback { color: #a3aaa2; font-size: 11px; }
+.sourceCard { min-height: 106px; align-content: center; }
+.sourceIcon { color: #548a5d; font-size: 19px; }
+.approvalCard { border-color: #e5d3a9; background: #fffdf8; }
+.approvalCard .eyebrow { color: #aa8748; margin: 0; }
+.approvalCard h3 { font-size: 13px; margin: 0; }
+.approvalCard > p:not(.eyebrow) { margin: 0; color: #59635a; line-height: 1.5; font-size: 12px; }
+.approvalCard label { margin-top: 3px; }
+.approvalCard label span { color: #9ba39a; font-weight: 400; }
+.approvalCard textarea { font-size: 12px; }
+.secondaryButton { padding: 8px; border-radius: 6px; border: 1px solid #e0e3dc; background: #fff; color: #566157; font-size: 11px; font-weight: 600; cursor: pointer; }
+.secondaryButton:hover:not(:disabled) { background: #f2f5f0; }
+.taskList { border-top: 1px solid #edf0eb; padding-top: 7px; display: grid; gap: 7px; }
+.taskRow { display: grid; grid-template-columns: 1fr auto; gap: 5px 7px; align-items: center; color: #667067; font-size: 10px; }
+.taskRow .statusPill { grid-column: 1 / -1; }
+.doneCard { align-content: center; min-height: 85px; color: #7a897a; font-size: 12px; }
+.doneCard > span { color: #62a271; font-size: 18px; }
+
+@media (max-width: 700px) {
+  .main { padding-top: 34px; }
+  .pageHeading, .runHeading { align-items: start; flex-direction: column; }
+  .runControls { align-self: stretch; }
+  .tableHead { display: none; }
+  .runRow { grid-template-columns: 1fr auto; gap: 8px; }
+  .runRow > :nth-child(2), .runRow > :nth-child(3) { color: #879087; font-size: 11px; }
+  .runRow > :nth-child(4) { grid-column: 2; grid-row: 1; }
+  .runRow > :nth-child(5) { grid-column: 2; grid-row: 2; text-align: right; }
+  .stageColumn { flex-basis: 215px; }
+  .doneColumn { flex-basis: 165px; }
+}

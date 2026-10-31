@@ -1,0 +1,261 @@
+import { randomUUID } from "node:crypto";
+import { and, eq, sql } from "drizzle-orm";
+import type { Project } from "@petals/contracts";
+import type {
+  AgentRuntime,
+  DeliveryReceipt,
+  ThreadLookup,
+} from "@petals/engine";
+import { fakeCalls, fakeDeliveries, fakeThreads } from "../db/schema.js";
+import type { StoreDatabase } from "../db/store.js";
+
+const projects: Project[] = [
+  { id: "fake-project", name: "Petals fake project", path: "/fake/project" },
+];
+
+export type FakeRuntimeOptions = {
+  badTurn?: boolean;
+  beforeWait?(deliveryKey: string): void | Promise<void>;
+  beforeListProjects?(): void | Promise<void>;
+};
+
+type FakeAgentRuntime = AgentRuntime & {
+  listProjects(): Promise<Project[]>;
+  callCounts(): Record<string, number>;
+};
+
+export function createFakeRuntime(
+  db: StoreDatabase,
+  options: FakeRuntimeOptions = {},
+): FakeAgentRuntime {
+  const recordCall = (method: string, deliveryKey: string | null = null) =>
+    db.insert(fakeCalls).values({ method, deliveryKey }).run();
+  const fakeReply = (prompt: string) => {
+    if (options.badTurn && prompt.includes("study/SKILL.md"))
+      return "No petals block.";
+    if (prompt.includes("study/SKILL.md"))
+      return petals("done", "Study is complete.");
+    if (
+      prompt.includes("spec/SKILL.md") ||
+      prompt.includes("Revise the outline:")
+    )
+      return petals("needs_input", "Outline is ready.", "Approve the outline.");
+    if (prompt.includes("Outline approved."))
+      return petals("needs_input", "Spec is ready.", "Approve the spec.");
+    return petals("done", "Work is complete.");
+  };
+  const receipt = (deliveryKey: string, threadId: string, prompt: string) => {
+    const [saved] = db
+      .select()
+      .from(fakeDeliveries)
+      .where(eq(fakeDeliveries.deliveryKey, deliveryKey))
+      .limit(1)
+      .all();
+    if (saved) return saved;
+    const runId = `fake-run-${randomUUID()}`;
+    const messageId = `fake-message-${randomUUID()}`;
+    db.insert(fakeDeliveries)
+      .values({
+        deliveryKey,
+        threadId,
+        runId,
+        messageId,
+        replyText: fakeReply(prompt),
+      })
+      .run();
+    return db
+      .select()
+      .from(fakeDeliveries)
+      .where(eq(fakeDeliveries.deliveryKey, deliveryKey))
+      .get()!;
+  };
+
+  return {
+    async listProjects() {
+      await options.beforeListProjects?.();
+      return projects;
+    },
+    async launchRun({ projectId, branch, prompt, deliveryKey }) {
+      const [existing] = db
+        .select()
+        .from(fakeThreads)
+        .where(
+          and(
+            eq(fakeThreads.projectId, projectId),
+            eq(fakeThreads.branch, branch),
+          ),
+        )
+        .limit(1)
+        .all();
+      if (existing) {
+        const saved = receipt(deliveryKey, existing.threadId, prompt);
+        return {
+          threadId: existing.threadId,
+          receipt: { runId: saved.runId, messageId: saved.messageId },
+        };
+      }
+      const threadId = `fake-thread-${randomUUID()}`;
+      db.insert(fakeThreads).values({ projectId, branch, threadId }).run();
+      recordCall("launchRun", deliveryKey);
+      const saved = receipt(deliveryKey, threadId, prompt);
+      return {
+        threadId,
+        receipt: { runId: saved.runId, messageId: saved.messageId },
+      };
+    },
+    async findThreadByBranch(projectId, branch): Promise<ThreadLookup> {
+      recordCall("findThreadByBranch");
+      const [thread] = db
+        .select()
+        .from(fakeThreads)
+        .where(
+          and(
+            eq(fakeThreads.projectId, projectId),
+            eq(fakeThreads.branch, branch),
+          ),
+        )
+        .limit(1)
+        .all();
+      if (!thread) return { status: "not_found" };
+      const [delivery] = db
+        .select()
+        .from(fakeDeliveries)
+        .where(eq(fakeDeliveries.threadId, thread.threadId))
+        .limit(1)
+        .all();
+      if (!delivery)
+        return {
+          status: "ambiguous",
+          reason: "Fake launch receipt is missing.",
+        };
+      return {
+        status: "found",
+        threadId: thread.threadId,
+        receipt: { runId: delivery.runId, messageId: delivery.messageId },
+      };
+    },
+    async send(threadId, text, deliveryKey): Promise<DeliveryReceipt> {
+      const [saved] = db
+        .select()
+        .from(fakeDeliveries)
+        .where(eq(fakeDeliveries.deliveryKey, deliveryKey))
+        .limit(1)
+        .all();
+      if (saved) return { runId: saved.runId, messageId: saved.messageId };
+      recordCall("send", deliveryKey);
+      const delivery = receipt(deliveryKey, threadId, text);
+      return { runId: delivery.runId, messageId: delivery.messageId };
+    },
+    async reconcileSend(threadId, deliveryKey) {
+      recordCall("reconcileSend", deliveryKey);
+      const [saved] = db
+        .select()
+        .from(fakeDeliveries)
+        .where(
+          and(
+            eq(fakeDeliveries.threadId, threadId),
+            eq(fakeDeliveries.deliveryKey, deliveryKey),
+          ),
+        )
+        .limit(1)
+        .all();
+      return saved
+        ? {
+            status: "found",
+            receipt: { runId: saved.runId, messageId: saved.messageId },
+          }
+        : { status: "not_found" };
+    },
+    async waitForTurn(threadId, runId) {
+      const [saved] = db
+        .select()
+        .from(fakeDeliveries)
+        .where(
+          and(
+            eq(fakeDeliveries.threadId, threadId),
+            eq(fakeDeliveries.runId, runId),
+          ),
+        )
+        .limit(1)
+        .all();
+      recordCall("waitForTurn", saved?.deliveryKey ?? null);
+      if (saved) await options.beforeWait?.(saved.deliveryKey);
+      return saved
+        ? {
+            runId,
+            replyText: saved.replyText,
+            pendingRequest: saved.pendingRequest,
+            ...(saved.failed ? { failed: saved.failed } : {}),
+          }
+        : { runId, replyText: "", failed: "Fake turn receipt not found." };
+    },
+    async waitUntilThreadIdle(threadId) {
+      const [count] = db
+        .select({ count: sql<number>`count(*)` })
+        .from(fakeCalls)
+        .where(eq(fakeCalls.method, "waitUntilThreadIdle"))
+        .all();
+      recordCall("waitUntilThreadIdle");
+      if ((count?.count ?? 0) === 0) {
+        const [delivery] = db
+          .select({ runId: fakeDeliveries.runId })
+          .from(fakeDeliveries)
+          .where(eq(fakeDeliveries.threadId, threadId))
+          .limit(1)
+          .all();
+        return delivery
+          ? { status: "active", runId: delivery.runId }
+          : { status: "idle" };
+      }
+      return { status: "idle" };
+    },
+    async activeChildren() {
+      const [count] = db
+        .select({ count: sql<number>`count(*)` })
+        .from(fakeCalls)
+        .where(eq(fakeCalls.method, "activeChildren"))
+        .all();
+      recordCall("activeChildren");
+      return (count?.count ?? 0) === 0 ? 1 : 0;
+    },
+    async configureModel() {
+      recordCall("configureModel");
+    },
+    async readShipProgress() {
+      const [count] = db
+        .select({ count: sql<number>`count(*)` })
+        .from(fakeCalls)
+        .where(eq(fakeCalls.method, "readShipProgress"))
+        .all();
+      recordCall("readShipProgress");
+      return (count?.count ?? 0) < 2
+        ? [{ task: 8, pass: 1, status: "in progress" }]
+        : [{ task: 8, pass: 1, status: "accepted" }];
+    },
+    async pickInstance(kind) {
+      recordCall(`pickInstance:${kind}`);
+      return `fake-${kind}-instance`;
+    },
+    async interrupt() {
+      recordCall("interrupt");
+    },
+    callCounts() {
+      return Object.fromEntries(
+        db
+          .select({ method: fakeCalls.method, count: sql<number>`count(*)` })
+          .from(fakeCalls)
+          .groupBy(fakeCalls.method)
+          .all()
+          .map(({ method, count }) => [method, count]),
+      );
+    },
+  };
+}
+
+function petals(
+  status: "done" | "needs_input",
+  summary: string,
+  question?: string,
+) {
+  return `\`\`\`petals\n${JSON.stringify({ status, summary, ...(question ? { question } : {}) })}\n\`\`\``;
+}

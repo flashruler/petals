@@ -1,0 +1,758 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { createServer as createNetServer } from "node:net";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { sql } from "drizzle-orm";
+import BetterSqlite3 from "better-sqlite3";
+import { createServer, startServer } from "./server.js";
+import { fakeCalls } from "./db/schema.js";
+import type { FakeRuntimeOptions } from "./runtime/fake.js";
+
+const contexts: Awaited<ReturnType<typeof createServer>>[] = [];
+const directories: string[] = [];
+
+afterEach(async () => {
+  for (const context of contexts.splice(0)) await context.close();
+  for (const directory of directories.splice(0))
+    await rm(directory, { recursive: true, force: true });
+});
+
+async function setup(
+  options: Pick<
+    FakeRuntimeOptions,
+    "badTurn" | "beforeWait" | "beforeListProjects"
+  > = {},
+) {
+  const directory = await mkdtemp(join(tmpdir(), "petals-server-"));
+  directories.push(directory);
+  const dbPath = join(directory, "petals.sqlite");
+  const context = await createServer({
+    dbPath,
+    runtimeMode: "fake",
+    ...options,
+    fakeBadTurn: options.badTurn,
+    fakeBeforeWait: options.beforeWait,
+    fakeBeforeListProjects: options.beforeListProjects,
+  });
+  contexts.push(context);
+  return { ...context, dbPath };
+}
+
+async function createIssue(
+  app: Awaited<ReturnType<typeof createServer>>["app"],
+) {
+  const response = await app.request("/api/issues", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      title: "Add a helper",
+      body: "Implement a small helper.",
+      projectId: "fake-project",
+    }),
+  });
+  expect(response.status).toBe(201);
+  return (await response.json()) as { run: { id: string } };
+}
+
+async function waitForRun(
+  app: Awaited<ReturnType<typeof createServer>>["app"],
+  runId: string,
+  predicate: (
+    events: Array<{ type: string; actionId?: string; seq: number }>,
+    status: string,
+  ) => boolean,
+  timeoutMs = 3_000,
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const response = await app.request(`/api/runs/${runId}`);
+    const result = (await response.json()) as {
+      run: { status: string; threadId: string | null };
+      events: Array<{ type: string; actionId?: string; seq: number }>;
+    };
+    if (predicate(result.events, result.run.status)) return result;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("Timed out waiting for fake run events.");
+}
+
+async function postApproval(
+  app: Awaited<ReturnType<typeof createServer>>["app"],
+  runId: string,
+  actionId: string,
+  decision: "approve" | "changes_requested",
+) {
+  return app.request(`/api/runs/${runId}/approvals/${actionId}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ decision, comment: "Keep the change focused." }),
+  });
+}
+
+function eventSeqs(chunk: Uint8Array) {
+  return new TextDecoder()
+    .decode(chunk)
+    .split("\n")
+    .flatMap((line) => {
+      const match = /^id: (\d+)$/.exec(line);
+      return match ? [Number(match[1])] : [];
+    });
+}
+
+describe("server API and runtime wiring", () => {
+  it("runs an issue through changes, both approval gates, ship, and SSE replay/live without gaps", async () => {
+    const context = await setup();
+    const projectResponse = await context.app.request("/api/projects");
+    expect(projectResponse.status).toBe(200);
+    expect(await projectResponse.json()).toEqual({
+      projects: [
+        {
+          id: "fake-project",
+          name: "Petals fake project",
+          path: "/fake/project",
+        },
+      ],
+    });
+
+    const { run } = await createIssue(context.app);
+    let state = await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    const replayCursor = state.events[0] ? 1 : 0;
+    const sse = await context.app.request(`/api/runs/${run.id}/events`, {
+      headers: { "last-event-id": String(replayCursor) },
+    });
+    expect(sse.headers.get("content-type")).toContain("text/event-stream");
+    const reader = sse.body!.getReader();
+    const replayed: number[] = [];
+    while (replayed.length < state.events.length - replayCursor) {
+      const { value, done } = await reader.read();
+      expect(done).toBe(false);
+      if (value) replayed.push(...eventSeqs(value));
+    }
+    expect(replayed).toEqual(
+      state.events
+        .map((event) => event.seq)
+        .filter((seq) => seq > replayCursor),
+    );
+
+    expect(
+      (
+        await postApproval(
+          context.app,
+          run.id,
+          "approve-outline",
+          "changes_requested",
+        )
+      ).status,
+    ).toBe(200);
+    state = await waitForRun(context.app, run.id, (events) => {
+      const change = events.find(
+        (event) => event.type === "approval.changes_requested",
+      );
+      return Boolean(
+        change &&
+        events.some(
+          (event) =>
+            event.type === "action.started" &&
+            event.actionId === "approve-outline" &&
+            event.seq > change.seq,
+        ),
+      );
+    });
+    const { value: live, done } = await reader.read();
+    expect(done).toBe(false);
+    const liveSeqs = live ? eventSeqs(live) : [];
+    expect(liveSeqs[0]).toBe(replayed.at(-1)! + 1);
+
+    expect(
+      (await postApproval(context.app, run.id, "approve-outline", "approve"))
+        .status,
+    ).toBe(200);
+    await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ),
+    );
+    expect(
+      (await postApproval(context.app, run.id, "approve-spec", "approve"))
+        .status,
+    ).toBe(200);
+    state = await waitForRun(
+      context.app,
+      run.id,
+      (_events, status) => status === "succeeded",
+      10_000,
+    );
+    expect(state.events.map((event) => event.type)).toContain(
+      "ship.task_progress",
+    );
+    expect(state.events.at(-1)?.type).toBe("run.succeeded");
+    const calls = fakeCallCounts(context);
+    expect(calls.launchRun).toBe(1);
+    expect(calls.waitUntilThreadIdle).toBeGreaterThanOrEqual(2);
+    expect(calls.activeChildren).toBeGreaterThanOrEqual(3);
+    expect(calls.configureModel).toBe(2);
+    expect(calls["pickInstance:codex"]).toBe(1);
+    expect(calls["pickInstance:claude"]).toBe(1);
+    expect(calls.readShipProgress).toBeGreaterThanOrEqual(2);
+    await reader.cancel();
+
+    const futureCursor = await context.app.request(
+      `/api/runs/${run.id}/events`,
+      { headers: { "last-event-id": "999999" } },
+    );
+    const futureReader = futureCursor.body!.getReader();
+    const firstReplay = await futureReader.read();
+    expect(firstReplay.value).toBeDefined();
+    expect(eventSeqs(firstReplay.value!)[0]).toBe(1);
+    await futureReader.cancel();
+  }, 15_000);
+
+  it("replays an in-progress durable run after restart without repeating launch or sends", async () => {
+    const first = await setup();
+    const { run } = await createIssue(first.app);
+    await waitForRun(first.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    const before = fakeCallCounts(first);
+    const closing = first.close();
+    expect(first.close()).toBe(closing);
+    expect((await first.app.request("/api/projects")).status).toBe(503);
+    await closing;
+
+    const second = await createServer({
+      dbPath: first.dbPath,
+      runtimeMode: "fake",
+    });
+    contexts.push(second);
+    await waitForRun(second.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    expect(fakeCallCounts(second)).toEqual(before);
+    expect(
+      (await postApproval(second.app, run.id, "approve-outline", "approve"))
+        .status,
+    ).toBe(200);
+    await waitForRun(second.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ),
+    );
+  });
+
+  it("rejects invalid bodies, remote origins, unknown routes, and stops an awaited run", async () => {
+    const context = await setup();
+    expect(
+      (
+        await context.app.request("/api/issues", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            title: "",
+            body: "",
+            projectId: "fake-project",
+            extra: true,
+          }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await context.app.request("/api/issues", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://attacker.example",
+          },
+          body: JSON.stringify({
+            title: "Issue",
+            body: "",
+            projectId: "fake-project",
+          }),
+        })
+      ).status,
+    ).toBe(403);
+    expect((await context.app.request("/missing")).status).toBe(404);
+
+    const { run } = await createIssue(context.app);
+    await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    expect(
+      (
+        await context.app.request(`/api/runs/${run.id}/stop`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        })
+      ).status,
+    ).toBe(200);
+    const stopped = await waitForRun(
+      context.app,
+      run.id,
+      (_events, status) => status === "stopped",
+    );
+    expect(stopped.events.at(-1)?.type).toBe("run.stopped");
+  });
+
+  it("uses the fake bad-turn fixture to surface malformed petals replies as failed runs", async () => {
+    const context = await setup({ badTurn: true });
+    const { run } = await createIssue(context.app);
+    const state = await waitForRun(
+      context.app,
+      run.id,
+      (_events, status) => status === "failed",
+    );
+    expect(state.events.some((event) => event.type === "action.failed")).toBe(
+      true,
+    );
+  });
+
+  it("keeps fake thread and delivery receipts available for reconciliation after restart", async () => {
+    const first = await setup();
+    const launched = await first.runtime.launchRun({
+      projectId: "fake-project",
+      branch: "feat/petals-recovery",
+      prompt: "initial prompt",
+      deliveryKey: "launch-recovery",
+    });
+    const sent = await first.runtime.send(
+      launched.threadId,
+      "follow-up",
+      "delivery-recovery",
+    );
+    expect(
+      await first.runtime.reconcileSend(launched.threadId, "delivery-recovery"),
+    ).toEqual({
+      status: "found",
+      receipt: sent,
+    });
+    const before = fakeCallCounts(first);
+    await first.close();
+
+    const second = await createServer({
+      dbPath: first.dbPath,
+      runtimeMode: "fake",
+    });
+    contexts.push(second);
+    const recovered = await second.runtime.findThreadByBranch(
+      "fake-project",
+      "feat/petals-recovery",
+    );
+    expect(recovered.status).toBe("found");
+    if (recovered.status !== "found")
+      throw new Error("Expected recovered fake thread.");
+    expect(
+      await second.runtime.reconcileSend(
+        recovered.threadId,
+        "delivery-recovery",
+      ),
+    ).toEqual({
+      status: "found",
+      receipt: sent,
+    });
+    expect(
+      await second.runtime.send(
+        recovered.threadId,
+        "follow-up",
+        "delivery-recovery",
+      ),
+    ).toEqual(sent);
+    expect(fakeCallCounts(second).send).toBe(before.send);
+  });
+
+  it("exports a loopback HTTP server lifecycle for process-level callers", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "petals-http-"));
+    directories.push(directory);
+    const server = await startServer({
+      dbPath: join(directory, "petals.sqlite"),
+      runtimeMode: "fake",
+      port: 0,
+    });
+    const address = server.httpServer.address();
+    if (!address || typeof address === "string")
+      throw new Error("Expected a TCP listener.");
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${address.port}/api/projects`,
+      );
+      expect(response.status).toBe(200);
+      expect((await response.json()).projects).toHaveLength(1);
+    } finally {
+      const closing = server.close();
+      expect(server.close()).toBe(closing);
+      await closing;
+    }
+  });
+
+  it("detaches a paused accepted spec send, then resumes the same receipt after restart", async () => {
+    const paused = deferred<void>();
+    const reachedWait = deferred<string>();
+    const first = await setup({
+      beforeWait: async (deliveryKey) => {
+        if (!deliveryKey.includes(":spec:")) return;
+        reachedWait.resolve(deliveryKey);
+        await paused.promise;
+      },
+    });
+    const { run } = await createIssue(first.app);
+    const deliveryKey = await reachedWait.promise;
+    const beforeClose = await waitForRun(first.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "spec-turn" &&
+          (event as { idempotencyKey?: string }).idempotencyKey?.startsWith(
+            "@receipt:",
+          ),
+      ),
+    );
+    const initialThreadId = beforeClose.run.threadId;
+    expect(initialThreadId).toBeTruthy();
+    expect(deliveryKey).toContain(":spec:");
+    const initialCalls = fakeCallCounts(first);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    await first.close();
+    paused.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    process.off("unhandledRejection", onUnhandled);
+    expect(unhandled).toEqual([]);
+
+    const closedDb = new BetterSqlite3(first.dbPath, { readonly: true });
+    const persisted = closedDb
+      .prepare("SELECT payload FROM run_events WHERE run_id = ? ORDER BY seq")
+      .all(run.id) as Array<{ payload: string }>;
+    const persistedEvents = persisted.map(
+      (row) =>
+        JSON.parse(row.payload) as {
+          type: string;
+          actionId?: string;
+        },
+    );
+    expect(
+      persistedEvents.some(
+        (event) =>
+          event.type === "action.succeeded" && event.actionId === "spec-turn",
+      ),
+    ).toBe(false);
+    closedDb.close();
+
+    const second = await createServer({
+      dbPath: first.dbPath,
+      runtimeMode: "fake",
+    });
+    contexts.push(second);
+    const resumed = await waitForRun(second.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    expect(resumed.run.threadId).toBe(initialThreadId);
+    expect(fakeCallCounts(second).launchRun).toBe(initialCalls.launchRun);
+    expect(fakeCallCounts(second).send).toBe(initialCalls.send);
+  });
+
+  it("drains blocked HTTP handlers before closing storage and fences racing mutations", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "petals-drain-"));
+    directories.push(directory);
+    const gates = [deferred<void>(), deferred<void>()];
+    const started = [deferred<void>(), deferred<void>()];
+    let activeCalls = 0;
+    let completedCalls = 0;
+    let callIndex = 0;
+    const server = await startServer({
+      dbPath: join(directory, "petals.sqlite"),
+      runtimeMode: "fake",
+      port: 0,
+      fakeBeforeListProjects: async () => {
+        const index = callIndex++;
+        activeCalls++;
+        started[index]!.resolve();
+        try {
+          await gates[index]!.promise;
+        } finally {
+          activeCalls--;
+          completedCalls++;
+        }
+      },
+    });
+    contexts.push(server);
+    const address = server.httpServer.address();
+    if (!address || typeof address === "string")
+      throw new Error("Expected a TCP listener.");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const readRequest = fetch(`${origin}/api/projects`).catch(() => null);
+    const mutationRequest = fetch(`${origin}/api/issues`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "Do not start during shutdown",
+        body: "This handler is held at project lookup.",
+        projectId: "fake-project",
+      }),
+    }).catch(() => null);
+    await Promise.all(started.map((item) => item.promise));
+
+    let closed = false;
+    const closePromise = server.close();
+    const closing = closePromise.then(() => {
+      closed = true;
+    });
+    expect(server.close()).toBe(closePromise);
+    expect((await server.app.request("/api/projects")).status).toBe(503);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(closed).toBe(false);
+    expect(activeCalls).toBe(2);
+
+    gates.forEach((gate) => gate.resolve());
+    await Promise.all([readRequest, mutationRequest, closing]);
+    expect(activeCalls).toBe(0);
+    expect(completedCalls).toBe(2);
+
+    const database = new BetterSqlite3(join(directory, "petals.sqlite"), {
+      readonly: true,
+    });
+    expect(
+      (
+        database.prepare("SELECT count(*) AS count FROM run_events").get() as {
+          count: number;
+        }
+      ).count,
+    ).toBe(0);
+    database.close();
+  });
+
+  it("bounds a stuck request drain and fences its continuation before it resumes", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "petals-fence-"));
+    directories.push(directory);
+    const gate = deferred<void>();
+    const reached = deferred<void>();
+    const context = await createServer({
+      dbPath: join(directory, "petals.sqlite"),
+      runtimeMode: "fake",
+      fakeBeforeListProjects: async () => {
+        reached.resolve();
+        await gate.promise;
+      },
+    });
+    contexts.push(context);
+    let finished = false;
+    const request = Promise.resolve(context.app.request("/api/projects")).then(
+      (response) => {
+        finished = true;
+        return response;
+      },
+    );
+    await reached.promise;
+    const startedAt = Date.now();
+    await context.close();
+    expect(Date.now() - startedAt).toBeLessThan(2_500);
+    expect(finished).toBe(false);
+
+    gate.resolve();
+    expect((await request).status).toBe(503);
+    const database = new BetterSqlite3(join(directory, "petals.sqlite"), {
+      readonly: true,
+    });
+    expect(
+      (
+        database.prepare("SELECT count(*) AS count FROM run_events").get() as {
+          count: number;
+        }
+      ).count,
+    ).toBe(0);
+    database.close();
+  });
+
+  it("exits cleanly on SIGINT with a fake adapter wait holding a runtime handle", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "petals-signal-"));
+    directories.push(directory);
+    const dbPath = join(directory, "petals.sqlite");
+    const port = await reservePort();
+    const serverDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const child = spawn(process.execPath, ["--import", "tsx", "src/main.ts"], {
+      cwd: serverDir,
+      env: {
+        ...process.env,
+        PETALS_RUNTIME: "fake",
+        PETALS_DB: dbPath,
+        PETALS_FAKE_PAUSE_AFTER_RECEIPT: "1",
+        PORT: String(port),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    try {
+      const response = await waitForHttp(
+        child,
+        `http://127.0.0.1:${port}/api/projects`,
+      );
+      expect(response.status).toBe(200);
+      const created = await fetch(`http://127.0.0.1:${port}/api/issues`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: "Pause before spec completes",
+          body: "Exercise detached shutdown.",
+          projectId: "fake-project",
+        }),
+      });
+      expect(created.status).toBe(201);
+      const { run } = (await created.json()) as { run: { id: string } };
+      const readonlyDb = new BetterSqlite3(dbPath, { readonly: true });
+      await poll(() => {
+        const { count } = readonlyDb
+          .prepare(
+            "SELECT count(*) AS count FROM fake_calls WHERE method = 'waitForTurn' AND delivery_key LIKE '%:spec:%'",
+          )
+          .get() as { count: number };
+        return count > 0;
+      });
+      const rows = readonlyDb
+        .prepare("SELECT payload FROM run_events WHERE run_id = ? ORDER BY seq")
+        .all(run.id) as Array<{ payload: string }>;
+      const events = rows.map(
+        (row) =>
+          JSON.parse(row.payload) as {
+            type: string;
+            actionId?: string;
+            idempotencyKey?: string;
+          },
+      );
+      expect(
+        events.some(
+          (event) =>
+            event.type === "action.started" &&
+            event.actionId === "spec-turn" &&
+            event.idempotencyKey?.startsWith("@receipt:"),
+        ),
+      ).toBe(true);
+      readonlyDb.close();
+
+      const exit = waitForExit(child, 5_000);
+      expect(child.kill("SIGINT")).toBe(true);
+      const result = await exit;
+      expect(result).toEqual({ code: 0, signal: null });
+      expect(stderr).not.toMatch(
+        /UnhandledPromiseRejection|Unhandled 'error' event/,
+      );
+
+      const finalDb = new BetterSqlite3(dbPath, { readonly: true });
+      const finalRows = finalDb
+        .prepare("SELECT payload FROM run_events WHERE run_id = ? ORDER BY seq")
+        .all(run.id) as Array<{ payload: string }>;
+      const finalEvents = finalRows.map(
+        (row) => JSON.parse(row.payload) as { type: string },
+      );
+      expect(finalEvents.at(-1)?.type).not.toMatch(
+        /^run\.(succeeded|failed|stopped)$/,
+      );
+      finalDb.close();
+    } finally {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill("SIGKILL");
+    }
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function reservePort() {
+  const listener = createNetServer();
+  await new Promise<void>((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(0, "127.0.0.1", resolve);
+  });
+  const address = listener.address();
+  if (!address || typeof address === "string")
+    throw new Error("No TCP address was assigned.");
+  const port = address.port;
+  await new Promise<void>((resolve, reject) =>
+    listener.close((error) => (error ? reject(error) : resolve())),
+  );
+  return port;
+}
+
+async function waitForHttp(child: ChildProcess, url: string) {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    if (child.exitCode !== null)
+      throw new Error(`Server exited with ${child.exitCode}.`);
+    try {
+      const response = await fetch(url);
+      await response.arrayBuffer();
+      return response;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+  throw new Error("Server did not start listening.");
+}
+
+function waitForExit(child: ChildProcess, timeoutMs: number) {
+  return new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+    (resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Server process did not exit after SIGINT.")),
+        timeoutMs,
+      );
+      child.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal });
+      });
+    },
+  );
+}
+
+async function poll(check: () => boolean) {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("Timed out polling the fake runtime call log.");
+}
+
+function fakeCallCounts(context: Awaited<ReturnType<typeof createServer>>) {
+  return Object.fromEntries(
+    context.store.db
+      .select({ method: fakeCalls.method, count: sql<number>`count(*)` })
+      .from(fakeCalls)
+      .groupBy(fakeCalls.method)
+      .all()
+      .map(({ method, count }) => [method, count]),
+  );
+}

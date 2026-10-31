@@ -1,0 +1,19 @@
+{
+  "name": "@petals/engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./project": "./src/project.ts",
+    "./pipelines/flow": "./src/pipelines/flow.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src test",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "@petals/contracts": "workspace:*"
+  }
+}

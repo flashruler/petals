@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import type { Project } from "@petals/contracts";
+import { reviewDocumentMaxBytes, type Project } from "@petals/contracts";
 import type {
   AgentRuntime,
   DeliveryReceipt,
@@ -15,6 +15,7 @@ const projects: Project[] = [
 
 export type FakeRuntimeOptions = {
   badTurn?: boolean;
+  reviewDocuments?: boolean;
   beforeWait?(deliveryKey: string): void | Promise<void>;
   beforeListProjects?(): void | Promise<void>;
 };
@@ -30,18 +31,53 @@ export function createFakeRuntime(
 ): FakeAgentRuntime {
   const recordCall = (method: string, deliveryKey: string | null = null) =>
     db.insert(fakeCalls).values({ method, deliveryKey }).run();
+  const reviewDocuments =
+    options.reviewDocuments ?? process.env.PETALS_FAKE_REVIEW_DOCUMENTS === "1";
   const fakeReply = (prompt: string) => {
     if (options.badTurn && prompt.includes("study/SKILL.md"))
       return "No petals block.";
     if (prompt.includes("study/SKILL.md"))
       return petals("done", "Study is complete.");
+    if (!reviewDocuments) {
+      if (
+        prompt.includes("spec/SKILL.md") ||
+        prompt.includes("Revise the outline:")
+      )
+        return petals("needs_input", "Outline is ready.", "Approve the outline.");
+      if (prompt.includes("Outline approved."))
+        return petals("needs_input", "Spec is ready.", "Approve the spec.");
+      return petals("done", "Work is complete.");
+    }
+    if (prompt.includes("spec/SKILL.md"))
+      return reviewDocument(
+        "Review Documents Outline",
+        "Outline is ready.",
+        "Approve the outline.",
+      );
     if (
-      prompt.includes("spec/SKILL.md") ||
-      prompt.includes("Revise the outline:")
+      prompt.startsWith("Revise the spec:") &&
+      prompt.includes("[fixture: oversized-review]")
     )
-      return petals("needs_input", "Outline is ready.", "Approve the outline.");
+      return oversizedReviewDocument();
+    if (prompt.startsWith("Revise the outline:"))
+      return reviewDocument(
+        "Review Documents Outline Revision",
+        "Outline is ready.",
+        "Approve the outline.",
+      );
     if (prompt.includes("Outline approved."))
-      return petals("needs_input", "Spec is ready.", "Approve the spec.");
+      return reviewDocument(
+        "Review Documents Spec",
+        "Spec is ready.",
+        "Approve the spec.",
+      );
+    if (prompt.startsWith("Revise the spec:"))
+      return reviewDocument(
+        "Review Documents Spec Revision",
+        "Spec is ready.",
+        "Approve the spec.",
+        true,
+      );
     return petals("done", "Work is complete.");
   };
   const receipt = (deliveryKey: string, threadId: string, prompt: string) => {
@@ -258,4 +294,47 @@ function petals(
   question?: string,
 ) {
   return `\`\`\`petals\n${JSON.stringify({ status, summary, ...(question ? { question } : {}) })}\n\`\`\``;
+}
+
+function reviewDocument(
+  title: string,
+  summary: string,
+  question: string,
+  long = false,
+) {
+  const sections = long
+    ? Array.from(
+        { length: 12 },
+        (_, index) =>
+          `### Requirement ${index + 1}\n\nThe run keeps the complete Markdown snapshot with its stage, revision, and source output identity. Refreshing or restarting the server reads the same immutable event log entry. Approval must continue to reference the currently displayed document revision.`,
+      ).join("\n\n")
+    : "## Scope\n\nCapture complete review documents from workflow replies and retain a stable snapshot for approval.\n\n## User flow\n\nShow the current proposal beside its approval controls. Keep earlier versions available for comparison, but do not accept approval from a historical version.";
+  const markdown = [
+    `# ${title}`,
+    "",
+    "A deterministic fake workflow fixture for reviewing documents in Petals.",
+    "",
+    "## API and persistence",
+    "",
+    "Document content is stored in the run event log with its source output identity and revision.",
+    "",
+    "| Case | Expected behavior |",
+    "| --- | --- |",
+    "| Current revision | Approval can be accepted |",
+    "| Stale revision | Approval returns 409 |",
+    "| Summary-only stage | No document is created |",
+    "",
+    "## Safe rendering examples",
+    "",
+    "[Unsafe example](javascript:alert(1))",
+    "",
+    "<script>window.compromised = true</script>",
+    "",
+    sections,
+  ].join("\n");
+  return `${markdown}\n\n${petals("needs_input", summary, question)}`;
+}
+
+function oversizedReviewDocument() {
+  return `# Oversized Review Fixture\n\n${"x".repeat(reviewDocumentMaxBytes)}\n\n${petals("needs_input", "Spec is ready.", "Approve the spec.")}`;
 }

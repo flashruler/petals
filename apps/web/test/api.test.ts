@@ -35,4 +35,54 @@ describe("typed API helpers", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ decision: "changes_requested", comment: "One tweak" });
     expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/runs/run-1/stop");
   });
+
+  it("loads run-scoped review documents and sends the reviewed identity", async () => {
+    const identity = {
+      runId: "run-1",
+      stageId: "spec",
+      actionId: "spec-turn",
+      documentId: "doc-1",
+      revision: 2,
+    };
+    const document = {
+      ...identity,
+      sourceOutputId: "t3:run:message",
+      title: "Spec",
+      markdown: "# Spec",
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          documents: [{
+            ...identity,
+            sourceOutputId: "t3:run:message",
+            title: "Spec",
+          }],
+          pendingApproval: {
+            stageId: "spec",
+            actionId: "approve-spec",
+            documentRequired: true,
+            document: identity,
+          },
+        }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ document }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ run: responseRun().run }) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.reviewDocuments("run-1");
+    await api.reviewDocument("run-1", "doc-1");
+    await api.approve("run-1", "approve-spec", {
+      decision: "approve",
+      comment: "Reviewed",
+      reviewedDocument: identity,
+    });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/runs/run-1/review-documents");
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/runs/run-1/review-documents/doc-1");
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toMatchObject({
+      reviewedDocument: identity,
+    });
+  });
 });

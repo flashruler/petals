@@ -5,6 +5,8 @@ import {
   createIssueResponseSchema,
   getRunResponseSchema,
   projectsResponseSchema,
+  reviewDocumentResponseSchema,
+  reviewDocumentsResponseSchema,
   runsResponseSchema,
   stopResponseSchema,
   type ApprovalRequest,
@@ -32,6 +34,16 @@ export const api = {
   runs: () => request("/api/runs", runsResponseSchema),
   run: (id: string) =>
     request(`/api/runs/${encodeURIComponent(id)}`, getRunResponseSchema),
+  reviewDocuments: (runId: string) =>
+    request(
+      `/api/runs/${encodeURIComponent(runId)}/review-documents`,
+      reviewDocumentsResponseSchema,
+    ),
+  reviewDocument: (runId: string, documentId: string) =>
+    request(
+      `/api/runs/${encodeURIComponent(runId)}/review-documents/${encodeURIComponent(documentId)}`,
+      reviewDocumentResponseSchema,
+    ),
   createIssue: (body: CreateIssueRequest) =>
     request(
       "/api/issues",

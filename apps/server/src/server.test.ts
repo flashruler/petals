@@ -10,6 +10,9 @@ import BetterSqlite3 from "better-sqlite3";
 import { createServer, startServer } from "./server.js";
 import { fakeCalls } from "./db/schema.js";
 import type { FakeRuntimeOptions } from "./runtime/fake.js";
+import type { RunEvent } from "@petals/contracts";
+
+type CapturedReviewDocument = Extract<RunEvent, { type: "review.document.captured" }>;
 
 const contexts: Awaited<ReturnType<typeof createServer>>[] = [];
 const directories: string[] = [];
@@ -84,11 +87,22 @@ async function postApproval(
   runId: string,
   actionId: string,
   decision: "approve" | "changes_requested",
+  reviewedDocument?: {
+    runId: string;
+    stageId: string;
+    actionId: string;
+    documentId: string;
+    revision: number;
+  },
 ) {
   return app.request(`/api/runs/${runId}/approvals/${actionId}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ decision, comment: "Keep the change focused." }),
+    body: JSON.stringify({
+      decision,
+      comment: "Keep the change focused.",
+      ...(reviewedDocument ? { reviewedDocument } : {}),
+    }),
   });
 }
 
@@ -103,6 +117,462 @@ function eventSeqs(chunk: Uint8Array) {
 }
 
 describe("server API and runtime wiring", () => {
+  it("serves run-scoped review document metadata and content and requires the current revision for approval", async () => {
+    const context = await setup();
+    const waitForTurn = context.runtime.waitForTurn.bind(context.runtime);
+    context.runtime.waitForTurn = async (threadId, runId) => {
+      const result = await waitForTurn(threadId, runId);
+      return result.replyText.includes('"summary":"Spec is ready."')
+        ? {
+            ...result,
+            replyText: `# Current proposal\n\nRead this exact revision.\n\n${result.replyText}`,
+          }
+        : result;
+    };
+    const { run } = await createIssue(context.app);
+    await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    expect(
+      (await postApproval(context.app, run.id, "approve-outline", "approve"))
+        .status,
+    ).toBe(200);
+    await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ) && events.some((event) => event.type === "review.document.captured"),
+    );
+
+    const listResponse = await context.app.request(
+      `/api/runs/${run.id}/review-documents`,
+    );
+    expect(listResponse.status).toBe(200);
+    const listed = (await listResponse.json()) as {
+      documents: Array<{
+        runId: string;
+        stageId: string;
+        actionId: string;
+        documentId: string;
+        revision: number;
+        title: string;
+      }>;
+      pendingApproval: {
+        actionId: string;
+        documentRequired: boolean;
+        document: {
+          runId: string;
+          stageId: string;
+          actionId: string;
+          documentId: string;
+          revision: number;
+        };
+      };
+    };
+    const document = listed.documents[0]!;
+    expect(document).toMatchObject({ title: "Current proposal", revision: 1 });
+    expect(listed.pendingApproval).toMatchObject({
+      actionId: "approve-spec",
+      documentRequired: true,
+      document: { documentId: document.documentId, revision: document.revision },
+    });
+
+    const contentResponse = await context.app.request(
+      `/api/runs/${run.id}/review-documents/${encodeURIComponent(document.documentId)}`,
+    );
+    expect(contentResponse.status).toBe(200);
+    expect(await contentResponse.json()).toMatchObject({
+      document: {
+        documentId: document.documentId,
+        markdown: "# Current proposal\n\nRead this exact revision.",
+      },
+    });
+    const other = await createIssue(context.app);
+    const isolated = await context.app.request(
+      `/api/runs/${other.run.id}/review-documents/${encodeURIComponent(document.documentId)}`,
+    );
+    expect(isolated.status).toBe(404);
+
+    const before = await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ),
+    );
+    const missingToken = await postApproval(
+      context.app,
+      run.id,
+      "approve-spec",
+      "approve",
+    );
+    expect(missingToken.status).toBe(409);
+    expect(await missingToken.json()).toMatchObject({
+      error: expect.stringContaining("Refresh and review"),
+    });
+    const reviewedDocument = {
+      runId: document.runId,
+      stageId: document.stageId,
+      actionId: document.actionId,
+      documentId: document.documentId,
+      revision: document.revision,
+    };
+    expect(
+      (
+        await postApproval(context.app, run.id, "approve-spec", "approve", {
+          ...reviewedDocument,
+          runId: "another-run",
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await postApproval(context.app, run.id, "approve-spec", "approve", {
+          ...reviewedDocument,
+          actionId: "another-stage-action",
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await postApproval(context.app, run.id, "approve-spec", "approve", {
+          ...reviewedDocument,
+          revision: 2,
+        })
+      ).status,
+    ).toBe(409);
+    const after = await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ),
+    );
+    expect(after.events).toHaveLength(before.events.length);
+
+    expect(
+      (
+        await postApproval(
+          context.app,
+          run.id,
+          "approve-spec",
+          "approve",
+          reviewedDocument,
+        )
+      ).status,
+    ).toBe(200);
+  });
+
+  it("blocks stale and unavailable revisions but still accepts changes requests", async () => {
+    const context = await setup();
+    const waitForTurn = context.runtime.waitForTurn.bind(context.runtime);
+    context.runtime.waitForTurn = async (threadId, runId) => {
+      const result = await waitForTurn(threadId, runId);
+      return result.replyText.includes('"summary":"Spec is ready."')
+        ? {
+            ...result,
+            replyText: `# First proposal\n\nCurrent content.\n\n${result.replyText}`,
+          }
+        : result;
+    };
+    const { run } = await createIssue(context.app);
+    await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    await postApproval(context.app, run.id, "approve-outline", "approve");
+    let state = await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ) && events.some((event) => event.type === "review.document.captured"),
+    );
+    const first = state.events.find(
+      (event) => event.type === "review.document.captured",
+    ) as CapturedReviewDocument | undefined;
+    if (!first) throw new Error("Missing document");
+
+    expect(
+      (
+        await postApproval(
+          context.app,
+          run.id,
+          "approve-spec",
+          "changes_requested",
+        )
+      ).status,
+    ).toBe(200);
+    state = await waitForRun(context.app, run.id, (events) =>
+      events.filter(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ).length >= 2,
+    );
+    const docsResponse = await context.app.request(
+      `/api/runs/${run.id}/review-documents`,
+    );
+    const docs = (await docsResponse.json()) as {
+      documents: Array<{ documentId: string; revision: number }>;
+      pendingApproval: { documentRequired: boolean; unavailableReason?: string };
+    };
+    expect(docs.pendingApproval).toMatchObject({
+      documentRequired: true,
+      unavailableReason: "missing",
+    });
+    expect(docs.documents).toHaveLength(1);
+    const beforeStale = state.events.length;
+    const stale = await postApproval(
+      context.app,
+      run.id,
+      "approve-spec",
+      "approve",
+      {
+        runId: first.runId,
+        stageId: first.stageId,
+        actionId: first.actionId,
+        documentId: first.documentId,
+        revision: first.revision,
+      },
+    );
+    expect(stale.status).toBe(409);
+    expect(
+      (
+        await postApproval(
+          context.app,
+          run.id,
+          "approve-spec",
+          "approve",
+        )
+      ).status,
+    ).toBe(409);
+    const stillPending = await waitForRun(context.app, run.id, (events) =>
+      events.filter(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ).length >= 2,
+    );
+    expect(stillPending.events).toHaveLength(beforeStale);
+    expect(
+      (
+        await postApproval(
+          context.app,
+          run.id,
+          "approve-spec",
+          "changes_requested",
+        )
+      ).status,
+    ).toBe(200);
+  });
+
+  it("rejects an older captured document after a newer revision is pending", async () => {
+    const context = await setup();
+    const waitForTurn = context.runtime.waitForTurn.bind(context.runtime);
+    context.runtime.waitForTurn = async (threadId, runId) => {
+      const result = await waitForTurn(threadId, runId);
+      if (result.replyText.includes('"summary":"Spec is ready."'))
+        return {
+          ...result,
+          replyText: `# Revision one\n\nFirst content.\n\n${result.replyText}`,
+        };
+      if (result.replyText.includes('"summary":"Work is complete."'))
+        return {
+          ...result,
+          replyText:
+            '# Revision two\n\nSecond content.\n\n```petals {"status":"needs_input","summary":"Revised proposal is ready."} ```',
+        };
+      return result;
+    };
+    const { run } = await createIssue(context.app);
+    await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    await postApproval(context.app, run.id, "approve-outline", "approve");
+    let state = await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ) && events.some((event) => event.type === "review.document.captured"),
+    );
+    const first = state.events.find(
+      (event) => event.type === "review.document.captured",
+    ) as CapturedReviewDocument | undefined;
+    if (!first) throw new Error("Missing first document");
+    expect(
+      (
+        await postApproval(
+          context.app,
+          run.id,
+          "approve-spec",
+          "changes_requested",
+        )
+      ).status,
+    ).toBe(200);
+    state = await waitForRun(context.app, run.id, (events) =>
+      events.filter(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ).length >= 2 &&
+      events.filter((event) => event.type === "review.document.captured").length === 2,
+    );
+    const documents = state.events.filter(
+      (event) => event.type === "review.document.captured",
+    ) as CapturedReviewDocument[];
+    const second = documents[1];
+    if (!second) throw new Error("Missing second document");
+    expect(second.revision).toBe(2);
+    const oldToken = {
+      runId: first.runId,
+      stageId: first.stageId,
+      actionId: first.actionId,
+      documentId: first.documentId,
+      revision: first.revision,
+    };
+    expect(
+      (
+        await postApproval(
+          context.app,
+          run.id,
+          "approve-spec",
+          "approve",
+          oldToken,
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await postApproval(context.app, run.id, "approve-spec", "approve", {
+          runId: second.runId,
+          stageId: second.stageId,
+          actionId: second.actionId,
+          documentId: second.documentId,
+          revision: second.revision,
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("does not permit approving a document rejected for exceeding the capture limit", async () => {
+    const context = await setup();
+    const waitForTurn = context.runtime.waitForTurn.bind(context.runtime);
+    context.runtime.waitForTurn = async (threadId, runId) => {
+      const result = await waitForTurn(threadId, runId);
+      return result.replyText.includes('"summary":"Spec is ready."')
+        ? { ...result, replyText: `${"x".repeat(256 * 1024 + 1)}\n${result.replyText}` }
+        : result;
+    };
+    const { run } = await createIssue(context.app);
+    await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    await postApproval(context.app, run.id, "approve-outline", "approve");
+    await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" && event.actionId === "approve-spec",
+      ) && events.some((event) => event.type === "review.document.rejected"),
+    );
+    const response = await context.app.request(
+      `/api/runs/${run.id}/review-documents`,
+    );
+    const body = (await response.json()) as {
+      pendingApproval: { documentRequired: boolean; unavailableReason?: string };
+    };
+    expect(body.pendingApproval).toMatchObject({
+      documentRequired: true,
+      unavailableReason: "rejected",
+    });
+    expect(
+      (
+        await postApproval(context.app, run.id, "approve-spec", "approve")
+      ).status,
+    ).toBe(409);
+  });
+
+  it("persists the complete captured Markdown event across a server restart", async () => {
+    const context = await setup();
+    const waitForTurn = context.runtime.waitForTurn.bind(context.runtime);
+    context.runtime.waitForTurn = async (threadId, runId) => {
+      const result = await waitForTurn(threadId, runId);
+      return result.replyText.includes('"summary":"Spec is ready."')
+        ? {
+            ...result,
+            replyText: [
+              "# Persisted proposal",
+              "",
+              "The full Markdown body survives the database reload.",
+              "```ts",
+              "const safe = true;",
+              "```",
+              "",
+              result.replyText,
+            ].join("\n"),
+          }
+        : result;
+    };
+    const { run } = await createIssue(context.app);
+    await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    expect(
+      (
+        await postApproval(context.app, run.id, "approve-outline", "approve")
+      ).status,
+    ).toBe(200);
+    const state = await waitForRun(context.app, run.id, (events) =>
+      events.some((event) => event.type === "review.document.captured"),
+    );
+    const document = state.events.find(
+      (event) => event.type === "review.document.captured",
+    );
+    expect(document).toMatchObject({
+      type: "review.document.captured",
+      title: "Persisted proposal",
+      stageId: "spec",
+      actionId: "spec-turn",
+      revision: 1,
+      markdown:
+        "# Persisted proposal\n\nThe full Markdown body survives the database reload.\n```ts\nconst safe = true;\n```",
+    });
+    await context.close();
+
+    const restarted = await createServer({
+      dbPath: context.dbPath,
+      runtimeMode: "fake",
+    });
+    contexts.push(restarted);
+    const response = await restarted.app.request(`/api/runs/${run.id}`);
+    expect(response.status).toBe(200);
+    const persisted = (await response.json()) as {
+      events: unknown[];
+    };
+    expect(
+      persisted.events.find(
+        (event) =>
+          typeof event === "object" &&
+          event !== null &&
+          "type" in event &&
+          event.type === "review.document.captured",
+      ),
+    ).toEqual(document);
+  });
+
   it("runs an issue through changes, both approval gates, ship, and SSE replay/live without gaps", async () => {
     const context = await setup();
     const projectResponse = await context.app.request("/api/projects");
@@ -196,6 +666,9 @@ describe("server API and runtime wiring", () => {
       "ship.task_progress",
     );
     expect(state.events.at(-1)?.type).toBe("run.succeeded");
+    expect(
+      state.events.some((event) => event.type.startsWith("review.document.")),
+    ).toBe(false);
     const calls = fakeCallCounts(context);
     expect(calls.launchRun).toBe(1);
     expect(calls.waitUntilThreadIdle).toBeGreaterThanOrEqual(2);

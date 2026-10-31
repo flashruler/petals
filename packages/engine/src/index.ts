@@ -1,12 +1,14 @@
 import {
   issueSchema,
-  parsePetalsBlock,
+  parsePetalsReply,
   pipelineDefinitionSchema,
+  reviewDocumentMaxBytes,
   runEventSchema,
   type Action,
   type ApprovalAction,
   type Issue,
   type PipelineDefinition,
+  type PendingReviewApproval,
   type Run,
   type RunEvent,
   type ShipRelayAction,
@@ -117,7 +119,16 @@ export interface EngineOptions {
 export type ApprovalDecision = {
   decision: "approve" | "changes_requested";
   comment: string;
+  reviewedDocument?: {
+    runId: string;
+    stageId: string;
+    actionId: string;
+    documentId: string;
+    revision: number;
+  };
 };
+
+export class ApprovalReviewError extends Error {}
 export type RunListener = (event: RunEvent) => void;
 type EventData = RunEvent extends infer Event
   ? Event extends RunEvent
@@ -184,6 +195,113 @@ function operationStarts(events: RunEvent[], actionId: string) {
       event.actionId === actionId &&
       !event.idempotencyKey.startsWith("@receipt:"),
   );
+}
+
+/** Resolves the document, if any, produced by the agent turn behind the pending approval. */
+export function pendingReviewDocument(
+  events: RunEvent[],
+): PendingReviewApproval | null {
+  const projection = project(events);
+  const pending = projection?.awaitingApproval;
+  if (!projection || !pending) return null;
+  const stage = projection.pipeline.stages.find(
+    (item) => item.id === pending.stageId,
+  );
+  const approvalIndex = stage?.actions.findIndex(
+    (item) => item.id === pending.actionId,
+  ) ?? -1;
+  const preceding = stage?.actions
+    .slice(0, approvalIndex)
+    .filter((item) => item.type === "agent-turn")
+    .at(-1);
+  const history = events.filter(
+    (event): event is Extract<RunEvent, { type: "review.document.captured" | "review.document.rejected" }> =>
+      (event.type === "review.document.captured" ||
+        event.type === "review.document.rejected") &&
+      event.stageId === pending.stageId &&
+      event.actionId === preceding?.id,
+  );
+  const base = {
+    stageId: pending.stageId,
+    actionId: pending.actionId,
+  };
+  if (preceding?.type !== "agent-turn" || history.length === 0)
+    return { ...base, documentRequired: false };
+
+  const approvalStart = lastWhere(
+    events,
+    (event) =>
+      event.type === "action.started" && event.actionId === pending.actionId,
+  );
+  const outcome = lastWhere(
+    events,
+    (event) =>
+      event.seq < (approvalStart?.seq ?? Infinity) &&
+      "actionId" in event &&
+      event.actionId === preceding.id &&
+      (event.type === "action.needs_input" ||
+        event.type === "action.succeeded"),
+  );
+  const turnStart = outcome
+    ? lastWhere(
+        events,
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === preceding.id &&
+          !event.idempotencyKey.startsWith("@receipt:") &&
+          event.seq < outcome.seq,
+      )
+    : undefined;
+  const receipt =
+    turnStart?.type === "action.started"
+      ? lastWhere(
+          events,
+          (event) =>
+            event.type === "action.started" &&
+            event.actionId === preceding.id &&
+            event.seq > turnStart.seq &&
+            event.seq < (outcome?.seq ?? Infinity) &&
+            event.idempotencyKey.startsWith(
+              `@receipt:${encodeURIComponent(turnStart.idempotencyKey)}:`,
+            ),
+        )
+      : undefined;
+  let sourceOutputId: string | undefined;
+  if (receipt?.type === "action.started" && turnStart?.type === "action.started") {
+    const marker = `@receipt:${encodeURIComponent(turnStart.idempotencyKey)}:`;
+    const identity = receipt.idempotencyKey.slice(marker.length).split(":");
+    if (identity.length === 2) {
+      try {
+        const runId = decodeURIComponent(identity[0] ?? "");
+        const messageId = decodeURIComponent(identity[1] ?? "");
+        if (runId && messageId)
+          sourceOutputId = `t3:${encodeURIComponent(runId)}:${encodeURIComponent(messageId)}`;
+      } catch {
+        // An invalid receipt cannot identify a current review document.
+      }
+    }
+  }
+  const currentOutput = sourceOutputId
+    ? history.find((event) => event.sourceOutputId === sourceOutputId)
+    : undefined;
+  if (currentOutput?.type === "review.document.captured")
+    return {
+      ...base,
+      documentRequired: true,
+      document: {
+        runId: projection.run.id,
+        stageId: currentOutput.stageId,
+        actionId: currentOutput.actionId,
+        documentId: currentOutput.documentId,
+        revision: currentOutput.revision,
+      },
+    };
+  return {
+    ...base,
+    documentRequired: true,
+    unavailableReason:
+      currentOutput?.type === "review.document.rejected" ? "rejected" : "missing",
+  };
 }
 
 export function createEngine({
@@ -299,13 +417,20 @@ export function createEngine({
     return cached;
   };
 
-  const append = async (runId: string, data: EventData) => {
-    const prior = appendQueues.get(runId) ?? Promise.resolve();
+  const append = async (
+    runId: string,
+    data: EventData,
+    validate?: (current: RunEvent[]) => void,
+  ) => {
+    const prior = (appendQueues.get(runId) ?? Promise.resolve()).catch(
+      () => {},
+    );
     let result!: RunEvent;
     const next = prior.then(async () => {
       if (detached) throw engineDetached;
       const current = await events(runId);
       if (detached) throw engineDetached;
+      validate?.(current);
       if (
         current.some(
           (event) =>
@@ -386,6 +511,66 @@ export function createEngine({
       stageId,
       actionId,
       idempotencyKey: receiptKey(deliveryKey, receipt),
+    });
+  };
+
+  const captureReviewDocument = async (
+    runId: string,
+    stageId: string,
+    action: Extract<Action, { type: "agent-turn" }>,
+    receipt: DeliveryReceipt,
+    markdown: string,
+  ) => {
+    const content = markdown.trim();
+    if (!content) return;
+    const sourceOutputId = [
+      "t3",
+      encodeURIComponent(receipt.runId),
+      encodeURIComponent(receipt.messageId ?? ""),
+    ].join(":");
+    const current = await events(runId);
+    if (
+      current.some(
+        (event) =>
+          (event.type === "review.document.captured" ||
+            event.type === "review.document.rejected") &&
+          event.sourceOutputId === sourceOutputId,
+      )
+    )
+      return;
+    if (new TextEncoder().encode(content).byteLength > reviewDocumentMaxBytes) {
+      await append(runId, {
+        type: "review.document.rejected",
+        sourceOutputId,
+        stageId,
+        actionId: action.id,
+        reason: "too_large",
+      });
+      return;
+    }
+
+    const revisions = current.filter(
+      (event) =>
+        event.type === "review.document.captured" &&
+        event.stageId === stageId &&
+        event.actionId === action.id,
+    );
+    const heading = /^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/m.exec(content)?.[1];
+    const title = (heading?.trim() || action.name).slice(0, 200).trim();
+    await append(runId, {
+      type: "review.document.captured",
+      documentId: [
+        "review",
+        encodeURIComponent(stageId),
+        encodeURIComponent(action.id),
+        encodeURIComponent(sourceOutputId),
+      ].join(":"),
+      sourceOutputId,
+      stageId,
+      actionId: action.id,
+      title,
+      revision: revisions.length + 1,
+      markdown: content,
     });
   };
 
@@ -692,10 +877,22 @@ export function createEngine({
         continue;
       }
       if (result.failed) throw new Error(result.failed);
-      const verdict = parsePetalsBlock(result.replyText);
+      const parsedReply = parsePetalsReply(result.replyText);
+      const verdict = parsedReply?.result;
       if (!verdict) throw new Error("turn ended without a petals result");
       if (verdict.status === "failed")
         throw new Error(verdict.summary || "Agent turn failed");
+      if (
+        parsedReply &&
+        (verdict.status === "done" || verdict.status === "needs_input")
+      )
+        await captureReviewDocument(
+          runId,
+          stageId,
+          action,
+          receipt,
+          parsedReply.markdown,
+        );
       if (verdict.status === "needs_input") {
         await append(runId, {
           type: "action.needs_input",
@@ -1520,6 +1717,9 @@ export function createEngine({
       const parsed = {
         decision: input.decision,
         comment: input.comment,
+        ...(input.reviewedDocument
+          ? { reviewedDocument: input.reviewedDocument }
+          : {}),
       } as ApprovalDecision;
       const projection = project(await events(runId));
       if (
@@ -1555,6 +1755,32 @@ export function createEngine({
           stageId: projection.awaitingApproval.stageId,
           actionId,
           comment: parsed.comment,
+        }, (current) => {
+          const latest = project(current);
+          if (
+            isStopping(runId) ||
+            !latest ||
+            latest.run.status !== "running" ||
+            latest.awaitingApproval?.actionId !== actionId ||
+            latest.awaitingApproval.stageId !== projection.awaitingApproval!.stageId
+          )
+            throw new Error("Approval is not currently awaited");
+          // Changes can be requested without a current document because they do not accept its content.
+          if (parsed.decision !== "approve") return;
+          const review = pendingReviewDocument(current);
+          if (!review?.documentRequired) return;
+          if (
+            !review.document ||
+            !parsed.reviewedDocument ||
+            parsed.reviewedDocument.runId !== runId ||
+            parsed.reviewedDocument.stageId !== review.document.stageId ||
+            parsed.reviewedDocument.actionId !== review.document.actionId ||
+            parsed.reviewedDocument.documentId !== review.document.documentId ||
+            parsed.reviewedDocument.revision !== review.document.revision
+          )
+            throw new ApprovalReviewError(
+              "Review changed or is unavailable. Refresh and review the current document before approving.",
+            );
         });
         const resolve = approvals.get(queueKey);
         approvals.delete(queueKey);

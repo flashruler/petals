@@ -100,6 +100,13 @@ const runEventBaseSchema = z.object({
   at: z.iso.datetime(),
 });
 
+export const reviewDocumentMaxBytes = 256 * 1024;
+const reviewDocumentContentSchema = z.string().refine(
+  (content) =>
+    new TextEncoder().encode(content).byteLength <= reviewDocumentMaxBytes,
+  `Review documents must not exceed ${reviewDocumentMaxBytes} UTF-8 bytes.`,
+);
+
 export const runEventSchema = z.discriminatedUnion("type", [
   runEventBaseSchema.extend({
     type: z.literal("run.created"),
@@ -143,6 +150,23 @@ export const runEventSchema = z.discriminatedUnion("type", [
     actionId: z.string().min(1),
     summary: z.string(),
     question: z.string().optional(),
+  }),
+  runEventBaseSchema.extend({
+    type: z.literal("review.document.captured"),
+    documentId: z.string().min(1),
+    sourceOutputId: z.string().min(1),
+    stageId: z.string().min(1),
+    actionId: z.string().min(1),
+    title: z.string().trim().min(1).max(200),
+    revision: z.number().int().positive(),
+    markdown: reviewDocumentContentSchema,
+  }),
+  runEventBaseSchema.extend({
+    type: z.literal("review.document.rejected"),
+    sourceOutputId: z.string().min(1),
+    stageId: z.string().min(1),
+    actionId: z.string().min(1),
+    reason: z.literal("too_large"),
   }),
   runEventBaseSchema.extend({
     type: z.literal("action.needs_user_in_t3"),
@@ -191,22 +215,122 @@ export const petalsTurnResultSchema = z.object({
   question: z.string().optional(),
 });
 
-/** Returns the validated result in the last fenced petals JSON block, or null. */
-export function parsePetalsBlock(text: string): PetalsTurnResult | null {
-  const blocks = text.matchAll(/```petals\b[ \t]*\r?\n?([\s\S]*?)```/g);
-  let lastBlock: string | undefined;
-
-  for (const match of blocks) lastBlock = match[1];
-  if (lastBlock === undefined) return null;
-
+function parsePetalsJson(block: string): PetalsTurnResult | null {
   try {
-    const result = petalsTurnResultSchema.safeParse(
-      JSON.parse(lastBlock.trim()),
-    );
+    const result = petalsTurnResultSchema.safeParse(JSON.parse(block.trim()));
     return result.success ? result.data : null;
   } catch {
     return null;
   }
+}
+
+type FencedBlock = {
+  start: number;
+  end: number;
+  language: string;
+  body: string;
+};
+
+function markdownFencedBlocks(text: string): FencedBlock[] {
+  const blocks: FencedBlock[] = [];
+  const lines = text.matchAll(/[^\n]*(?:\n|$)/g);
+  let offset = 0;
+  let fence:
+    | {
+        start: number;
+        bodyStart: number;
+        char: string;
+        length: number;
+        language: string;
+      }
+    | undefined;
+
+  for (const match of lines) {
+    const line = match[0];
+    if (!line) continue;
+    const content = line.replace(/\r?\n$/, "");
+    if (!fence) {
+      const opener = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
+      const inlineCompact = opener
+        ? undefined
+        : /(^|[^`])(`{3,})petals\b[ \t]*([\s\S]*?)\2[ \t]*$/.exec(content);
+      const inlineOpener = opener || inlineCompact
+        ? undefined
+        : /(^|[^`])(`{3,})petals[ \t]*$/.exec(content);
+      if (inlineCompact) {
+        blocks.push({
+          start: offset + inlineCompact.index + inlineCompact[1]!.length,
+          end: offset + line.length,
+          language: "petals",
+          body: inlineCompact[3]!,
+        });
+      } else if (opener || inlineOpener) {
+        const marker = opener ? opener[1]! : inlineOpener![2]!;
+        const info = opener ? opener[2]!.trim() : "petals";
+        const start = opener
+          ? offset
+          : offset + inlineOpener!.index + inlineOpener![1]!.length;
+        // Support the adapter's existing compact, single-line petals form.
+        const inline = new RegExp(
+          `${marker}petals\\b[ \\t]*([\\s\\S]*?)[ \\t]*${marker}[ \\t]*$`,
+        ).exec(content);
+        if (inline) {
+          blocks.push({
+            start,
+            end: offset + line.length,
+            language: "petals",
+            body: inline[1]!,
+          });
+        } else {
+          const language = /^(\S+)/.exec(info)?.[1] ?? "";
+          fence = {
+            start,
+            bodyStart: offset + line.length,
+            char: marker[0]!,
+            length: marker.length,
+            language,
+          };
+        }
+      }
+    } else {
+      const closing = new RegExp(
+        `^ {0,3}${fence.char}{${fence.length},}[ \\t]*$`,
+      ).test(content);
+      if (closing) {
+        if (fence.language === "petals") {
+          blocks.push({
+            start: fence.start,
+            end: offset + line.length,
+            language: fence.language,
+            body: text.slice(fence.bodyStart, offset),
+          });
+        }
+        fence = undefined;
+      }
+    }
+    offset += line.length;
+  }
+  return blocks;
+}
+
+/** Parses the last top-level petals block and removes only it from the Markdown. */
+export function parsePetalsReply(text: string): {
+  result: PetalsTurnResult;
+  markdown: string;
+} | null {
+  const block = markdownFencedBlocks(text).at(-1);
+  if (!block || block.language !== "petals") return null;
+  const result = parsePetalsJson(block.body);
+  if (!result) return null;
+  return {
+    result,
+    markdown: `${text.slice(0, block.start)}${text.slice(block.end)}`.trim(),
+  };
+}
+
+/** Returns the validated result in the last top-level fenced petals JSON block, or null. */
+export function parsePetalsBlock(text: string): PetalsTurnResult | null {
+  return parsePetalsReply(text)?.result ?? null;
 }
 
 export const projectSchema = z.object({
@@ -254,9 +378,40 @@ export const getRunResponseSchema = z.object({
   events: z.array(runEventSchema),
 });
 
+export const reviewDocumentIdentitySchema = z.object({
+  runId: z.string().min(1),
+  stageId: z.string().min(1),
+  actionId: z.string().min(1),
+  documentId: z.string().min(1),
+  revision: z.number().int().positive(),
+});
+
+export const reviewDocumentMetadataSchema = reviewDocumentIdentitySchema.extend({
+  sourceOutputId: z.string().min(1),
+  title: z.string().min(1),
+});
+
+export const pendingReviewApprovalSchema = z.object({
+  stageId: z.string().min(1),
+  actionId: z.string().min(1),
+  documentRequired: z.boolean(),
+  document: reviewDocumentIdentitySchema.optional(),
+  unavailableReason: z.enum(["missing", "rejected"]).optional(),
+});
+
+export const reviewDocumentsResponseSchema = z.object({
+  documents: z.array(reviewDocumentMetadataSchema),
+  pendingApproval: pendingReviewApprovalSchema.nullable(),
+});
+
+export const reviewDocumentResponseSchema = z.object({
+  document: reviewDocumentMetadataSchema.extend({ markdown: z.string() }),
+});
+
 export const approvalRequestSchema = z.object({
   decision: z.enum(["approve", "changes_requested"]),
   comment: z.string().default(""),
+  reviewedDocument: reviewDocumentIdentitySchema.optional(),
 });
 
 export const approvalResponseSchema = z.object({ run: runSchema });
@@ -283,4 +438,9 @@ export type CreateIssueRequest = z.infer<typeof createIssueRequestSchema>;
 export type CreateIssueResponse = z.infer<typeof createIssueResponseSchema>;
 export type RunsResponse = z.infer<typeof runsResponseSchema>;
 export type GetRunResponse = z.infer<typeof getRunResponseSchema>;
+export type ReviewDocumentMetadata = z.infer<typeof reviewDocumentMetadataSchema>;
+export type ReviewDocumentIdentity = z.infer<typeof reviewDocumentIdentitySchema>;
+export type PendingReviewApproval = z.infer<typeof pendingReviewApprovalSchema>;
+export type ReviewDocumentsResponse = z.infer<typeof reviewDocumentsResponseSchema>;
+export type ReviewDocumentResponse = z.infer<typeof reviewDocumentResponseSchema>;
 export type ApprovalRequest = z.infer<typeof approvalRequestSchema>;

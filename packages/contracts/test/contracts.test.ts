@@ -6,6 +6,7 @@ import {
   createIssueRequestSchema,
   issueSchema,
   parsePetalsBlock,
+  parsePetalsReply,
   petalsTurnResultSchema,
   pipelineDefinitionSchema,
   runEventSchema,
@@ -88,6 +89,25 @@ const eventFixtures: RunEvent[] = [
     actionId: "spec-turn",
     summary: "Need a decision",
     question: "Which option?",
+  },
+  {
+    ...stamp,
+    type: "review.document.captured",
+    documentId: "review:spec:spec-turn:output-1",
+    sourceOutputId: "t3:run-1:message-1",
+    stageId: "spec",
+    actionId: "spec-turn",
+    title: "Draft spec",
+    revision: 1,
+    markdown: "# Draft spec\n\nDetails.",
+  },
+  {
+    ...stamp,
+    type: "review.document.rejected",
+    sourceOutputId: "t3:run-1:message-2",
+    stageId: "spec",
+    actionId: "spec-turn",
+    reason: "too_large",
   },
   {
     ...stamp,
@@ -204,6 +224,20 @@ describe("contracts", () => {
       ],
       [approvalRequestSchema, { decision: "approve", comment: "Looks good" }],
       [
+        approvalRequestSchema,
+        {
+          decision: "approve",
+          comment: "Looks good",
+          reviewedDocument: {
+            runId: "run-1",
+            stageId: "spec",
+            actionId: "spec-turn",
+            documentId: "doc-1",
+            revision: 2,
+          },
+        },
+      ],
+      [
         petalsTurnResultSchema,
         {
           status: "needs_input",
@@ -235,6 +269,85 @@ describe("contracts", () => {
       status: "done",
       summary: "ok",
     });
+  });
+
+  it.each([
+    '```petals{"status":"done","summary":"ok"}```',
+    'Final: ```petals{"status":"done","summary":"ok"}```',
+  ])("preserves compact verdict compatibility: %s", (text) => {
+    expect(parsePetalsBlock(text)).toEqual({ status: "done", summary: "ok" });
+  });
+
+  it("strips the verdict while preserving Markdown code fences", () => {
+    const text = [
+      "# Draft spec",
+      "",
+      "Example:",
+      "```ts",
+      'const sample = "```petals\\nnot a verdict\\n```";',
+      "```",
+      "",
+      "```petals",
+      '{"status":"needs_input","summary":"Ready","question":"Review?"}',
+      "```",
+    ].join("\n");
+    expect(parsePetalsReply(text)).toEqual({
+      result: {
+        status: "needs_input",
+        summary: "Ready",
+        question: "Review?",
+      },
+      markdown: [
+        "# Draft spec",
+        "",
+        "Example:",
+        "```ts",
+        'const sample = "```petals\\nnot a verdict\\n```";',
+        "```",
+      ].join("\n"),
+    });
+  });
+
+  it("keeps a mid-sentence Petals fence mention from swallowing the verdict", () => {
+    const text = [
+      "# Spec",
+      "Agents end with a ```petals JSON block.",
+      "",
+      "More spec",
+      "```",
+      "plain code",
+      "```",
+      "",
+      "```petals",
+      '{"status":"needs_input","summary":"ok"}',
+      "```",
+    ].join("\n");
+
+    expect(parsePetalsReply(text)).toEqual({
+      result: { status: "needs_input", summary: "ok" },
+      markdown: [
+        "# Spec",
+        "Agents end with a ```petals JSON block.",
+        "",
+        "More spec",
+        "```",
+        "plain code",
+        "```",
+      ].join("\n"),
+    });
+  });
+
+  it("enforces the review document content limit", () => {
+    const event = eventFixtures.find(
+      (item) => item.type === "review.document.captured",
+    );
+    expect(event).toBeDefined();
+    expect(() =>
+      runEventSchema.parse({
+        ...event,
+        markdown: "é".repeat(131_073),
+      }),
+    ).toThrow(/UTF-8 bytes/);
   });
 
   it("returns null for a missing or invalid last petals block", () => {

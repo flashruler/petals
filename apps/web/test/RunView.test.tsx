@@ -54,6 +54,66 @@ function jsonResponse(value: unknown, ok = true) {
   } as Response;
 }
 
+function errorResponse(status: number, error: string) {
+  return {
+    ok: false,
+    status,
+    json: async () => ({ error }),
+    text: async () => JSON.stringify({ error }),
+  } as Response;
+}
+
+function reviewDocument(
+  documentId: string,
+  revision: number,
+  markdown: string,
+  title = `Revision ${revision}`,
+) {
+  return {
+    runId: "run-1",
+    stageId: "spec",
+    actionId: "spec-turn",
+    documentId,
+    revision,
+    sourceOutputId: `t3:run-1:${documentId}`,
+    title,
+    markdown,
+  };
+}
+
+function reviewDocumentsResponse(
+  documents: ReturnType<typeof reviewDocument>[],
+  pendingDocument: ReturnType<typeof reviewDocument> | undefined,
+  documentRequired = Boolean(pendingDocument),
+  unavailableReason?: "missing" | "rejected",
+) {
+  return {
+    documents: documents.map(({ markdown: _markdown, ...metadata }) => metadata),
+    pendingApproval: {
+      stageId: "spec",
+      actionId: "approve-outline",
+      documentRequired,
+      ...(pendingDocument
+        ? {
+            document: {
+              runId: pendingDocument.runId,
+              stageId: pendingDocument.stageId,
+              actionId: pendingDocument.actionId,
+              documentId: pendingDocument.documentId,
+              revision: pendingDocument.revision,
+            },
+          }
+        : {}),
+      ...(unavailableReason ? { unavailableReason } : {}),
+    },
+  };
+}
+
+function reviewDocumentResponse(document: ReturnType<typeof reviewDocument>) {
+  const { markdown, ...metadata } = document;
+  return { document: { ...metadata, markdown } };
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -292,9 +352,10 @@ describe("RunView", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-30T10:01:00.000Z"));
     render(<RunDetails {...props} />);
-    const approval = screen
-      .getAllByText("Approve outline")[0]!
-      .closest("article")!;
+    const spec = screen
+      .getAllByRole("region")
+      .find((region) => region.getAttribute("aria-label")?.startsWith("Spec:"))!;
+    const approval = within(spec).getByText("Approve outline").closest("article")!;
     expect(within(approval).getByText("succeeded")).toBeTruthy();
     const duration = within(approval).getByText("Duration · 4s");
     expect(vi.getTimerCount()).toBe(0);
@@ -337,9 +398,10 @@ describe("RunView", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-30T10:01:00.000Z"));
     render(<RunDetails {...props} />);
-    const approval = screen
-      .getAllByText("Approve outline")[0]!
-      .closest("article")!;
+    const spec = screen
+      .getAllByRole("region")
+      .find((region) => region.getAttribute("aria-label")?.startsWith("Spec:"))!;
+    const approval = within(spec).getByText("Approve outline").closest("article")!;
     expect(within(approval).getByText("failed")).toBeTruthy();
     const duration = within(approval).getByText("Duration · 3s");
     expect(within(approval).getByText("Follow-up turn failed")).toBeTruthy();
@@ -394,9 +456,10 @@ describe("RunView", () => {
       />,
     );
 
-    const approval = screen
-      .getAllByText("Approve outline")[0]!
-      .closest("article")!;
+    const spec = screen
+      .getAllByRole("region")
+      .find((region) => region.getAttribute("aria-label")?.startsWith("Spec:"))!;
+    const approval = within(spec).getByText("Approve outline").closest("article")!;
     expect(within(approval).getByText("in progress")).toBeTruthy();
     expect(within(approval).queryByText("succeeded")).toBeNull();
     expect(screen.getByText("Does this revision work?")).toBeTruthy();
@@ -595,6 +658,8 @@ describe("RunView", () => {
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(_input);
+        if (url.endsWith("/review-documents"))
+          return jsonResponse(reviewDocumentsResponse([], undefined, false));
         if (init?.method === "POST")
           return jsonResponse({ run: responseRun().run });
         if (url.endsWith("/events")) throw new Error("SSE is not fetched");
@@ -624,7 +689,7 @@ describe("RunView", () => {
         }),
       ),
     );
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
 
     fireEvent.click(screen.getByRole("button", { name: "Request changes" }));
     await waitFor(() =>
@@ -636,7 +701,7 @@ describe("RunView", () => {
         }),
       ),
     );
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(6));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(7));
 
     const source = MockEventSource.instances[0]!;
     const latest = event("action.succeeded", 16, {
@@ -674,6 +739,8 @@ describe("RunView", () => {
         return jsonResponse({
           projects: [{ id: "project-1", name: "Petals sandbox" }],
         });
+      if (String(input).endsWith("/review-documents"))
+        return jsonResponse(reviewDocumentsResponse([], undefined, false));
       return jsonResponse(responseRun());
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -685,7 +752,11 @@ describe("RunView", () => {
   it("cleans up the event stream and surfaces malformed live events", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => jsonResponse(responseRun())),
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).endsWith("/review-documents")
+          ? jsonResponse(reviewDocumentsResponse([], undefined, false))
+          : jsonResponse(responseRun()),
+      ),
     );
     const { unmount } = render(<RunView runId="run-1" />);
     await screen.findByText("Should the helper preserve underscores?");
@@ -708,6 +779,8 @@ describe("RunView", () => {
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, _init?: RequestInit) => {
         const url = String(input);
+        if (url.endsWith("/review-documents"))
+          return jsonResponse(reviewDocumentsResponse([], undefined, false));
         if (url === "/api/runs/run-one/stop")
           return jsonResponse({ run: runOne.run });
         if (url === "/api/runs/run-one") {
@@ -785,5 +858,329 @@ describe("RunView", () => {
     expect(await screen.findByText("Run two update")).toBeTruthy();
     expect(screen.getByText("Run two issue")).toBeTruthy();
     expect(screen.queryByText("Run one issue")).toBeNull();
+  });
+
+  it("renders safe Markdown, switches documents, and approves only the displayed current revision", async () => {
+    const oldDocument = reviewDocument(
+      "doc-1",
+      1,
+      "# Earlier proposal\n\nEarlier text.",
+      "Earlier proposal",
+    );
+    const currentDocument = reviewDocument(
+      "doc-2",
+      2,
+      [
+        "# Current proposal",
+        "\nA complete draft with a nested sample:\n",
+        "```md\n# Inner draft\n- nested item\n```",
+        "\n| Item | State |\n| --- | --- |\n| Draft | Ready |",
+        "\n[Safe docs](https://example.test/review)",
+        "\n[unsafe](javascript:alert(1))",
+        "\n[obfuscated](java&#x09;script:alert(1))",
+        "\n![remote tracking pixel](https://attacker.test/pixel.png)",
+        "\n<script>window.compromised = true</script>",
+      ].join("\n"),
+      "Current proposal",
+    );
+    const currentContent = deferred<Response>();
+    let currentContentRequests = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/review-documents"))
+        return jsonResponse(
+          reviewDocumentsResponse([oldDocument, currentDocument], currentDocument),
+        );
+      if (url.endsWith("/review-documents/doc-1"))
+        return jsonResponse(reviewDocumentResponse(oldDocument));
+      if (url.endsWith("/review-documents/doc-2")) {
+        currentContentRequests += 1;
+        return currentContentRequests === 1
+          ? currentContent.promise
+          : jsonResponse(reviewDocumentResponse(currentDocument));
+      }
+      if (init?.method === "POST") return jsonResponse({ run: responseRun().run });
+      if (url.endsWith("/events")) throw new Error("SSE is not fetched");
+      return jsonResponse(responseRun());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { container } = render(<RunView runId="run-1" />);
+
+    expect(await screen.findByText("Loading document…")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(true);
+    await act(async () => {
+      currentContent.resolve(jsonResponse(reviewDocumentResponse(currentDocument)));
+      await currentContent.promise;
+    });
+    expect(await screen.findByRole("heading", { name: "Current proposal", level: 1 })).toBeTruthy();
+    expect(screen.getAllByText("spec · revision 2").length).toBeGreaterThan(0);
+    const documentRegion = screen.getByRole("region", { name: "Document content" });
+    documentRegion.focus();
+    expect(document.activeElement).toBe(documentRegion);
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(screen.getByText(/Inner draft/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "unsafe" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "obfuscated" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Safe docs" }).getAttribute("href")).toBe(
+      "https://example.test/review",
+    );
+    expect(
+      [...container.querySelectorAll(".markdown a")].every((link) =>
+        !/javascript:/i.test(
+          [...(link.getAttribute("href") ?? "")]
+            .filter((character) => {
+              const code = character.charCodeAt(0);
+              return code > 0x20 && code !== 0x7f;
+            })
+            .join(""),
+        ),
+      ),
+    ).toBe(true);
+    expect(container.querySelector('a[href=""]')).toBeNull();
+    expect(container.querySelector('img, link[rel="preload"][as="image"]')).toBeNull();
+    expect(container.textContent).toContain("[Image omitted: remote tracking pixel]");
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes("attacker.test")),
+    ).toBe(false);
+    expect(container.querySelector("script")).toBeNull();
+    expect(screen.getAllByRole("link", { name: /View in T3/ })[0]?.getAttribute("href")).toBe(
+      "t3-thread://v1/thread-1",
+    );
+
+    const currentChoice = screen.getByRole("button", {
+      name: /Current proposal.*spec · revision 2/s,
+    });
+    const oldChoice = screen.getByRole("button", {
+      name: /Earlier proposal.*spec · revision 1/s,
+    });
+    fireEvent.click(oldChoice);
+    expect(await screen.findByRole("heading", { name: "Earlier proposal" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(true);
+    expect(fetchMock.mock.calls.some(([url, init]) =>
+      String(url).includes("/approvals/") && init?.method === "POST",
+    )).toBe(false);
+
+    fireEvent.click(currentChoice);
+    expect(await screen.findByText(/A complete draft with a nested sample/)).toBeTruthy();
+    const approve = screen.getByRole("button", { name: "Approve" });
+    await waitFor(() => expect(approve.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(approve);
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url, init]) =>
+        String(url).endsWith("/approvals/approve-outline") &&
+        init?.method === "POST",
+      )).toBe(true),
+    );
+    const post = fetchMock.mock.calls.find(([url, init]) =>
+      String(url).endsWith("/approvals/approve-outline") && init?.method === "POST",
+    );
+    expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+      decision: "approve",
+      reviewedDocument: {
+        runId: "run-1",
+        stageId: "spec",
+        actionId: "spec-turn",
+        documentId: "doc-2",
+        revision: 2,
+      },
+    });
+  });
+
+  it.each(["missing", "rejected"] as const)(
+    "shows %s documents as unavailable, keeps request changes usable, and omits a token",
+    async (reason) => {
+      const fetchMock = vi.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.endsWith("/review-documents"))
+            return jsonResponse(
+              reviewDocumentsResponse([], undefined, true, reason),
+            );
+          if (init?.method === "POST")
+            return jsonResponse({ run: responseRun().run });
+          if (url.endsWith("/events")) throw new Error("SSE is not fetched");
+          return jsonResponse(responseRun());
+        },
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      render(<RunView runId="run-1" />);
+
+      expect(
+        await screen.findByText(
+          reason === "rejected"
+            ? /required review document was rejected/
+            : /No current review document is available/,
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled"),
+      ).toBe(true);
+      const requestChanges = screen.getByRole("button", {
+        name: "Request changes",
+      });
+      expect(requestChanges.hasAttribute("disabled")).toBe(false);
+      fireEvent.click(requestChanges);
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(
+            ([url, init]) =>
+              String(url).endsWith("/approvals/approve-outline") &&
+              init?.method === "POST",
+          ),
+        ).toBe(true),
+      );
+      const post = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith("/approvals/approve-outline") &&
+          init?.method === "POST",
+      );
+      expect(JSON.parse(String(post?.[1]?.body))).toEqual({
+        decision: "changes_requested",
+        comment: "",
+      });
+    },
+  );
+
+  it("reports document-list loading and errors, and retries", async () => {
+    let listRequests = 0;
+    const firstList = deferred<Response>();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/review-documents")) {
+        listRequests += 1;
+        return listRequests === 1
+          ? firstList.promise
+          : jsonResponse(reviewDocumentsResponse([], undefined, false));
+      }
+      if (url.endsWith("/events")) throw new Error("SSE is not fetched");
+      return jsonResponse(responseRun());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<RunView runId="run-1" />);
+
+    expect(await screen.findByText("Loading review documents…")).toBeTruthy();
+    await act(async () => {
+      firstList.resolve(errorResponse(503, "documents are temporarily unavailable"));
+      await firstList.promise;
+    });
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Could not load review documents",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(listRequests).toBe(2));
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    await waitFor(() => expect(approve.hasAttribute("disabled")).toBe(false));
+  });
+
+  it("coalesces replayed SSE document refreshes and loads the latest pending document", async () => {
+    const currentDocument = reviewDocument(
+      "doc-replayed",
+      1,
+      "# Captured proposal body",
+      "Captured proposal",
+    );
+    let listRequests = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/review-documents")) {
+        listRequests += 1;
+        return jsonResponse(
+          listRequests === 1
+            ? reviewDocumentsResponse([], undefined, false)
+            : reviewDocumentsResponse([currentDocument], currentDocument),
+        );
+      }
+      if (url.endsWith("/review-documents/doc-replayed"))
+        return jsonResponse(reviewDocumentResponse(currentDocument));
+      if (url.endsWith("/events")) throw new Error("SSE is not fetched");
+      return jsonResponse(responseRun());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<RunView runId="run-1" />);
+    expect(
+      await screen.findByText("No review documents have been captured for this run."),
+    ).toBeTruthy();
+
+    const source = MockEventSource.instances[0]!;
+    act(() => {
+      source.send(
+        event("review.document.captured", 13, {
+          documentId: currentDocument.documentId,
+          sourceOutputId: currentDocument.sourceOutputId,
+          stageId: currentDocument.stageId,
+          actionId: currentDocument.actionId,
+          title: currentDocument.title,
+          revision: currentDocument.revision,
+          markdown: currentDocument.markdown,
+        }),
+      );
+      for (let seq = 14; seq < 34; seq++)
+        source.send(
+          event("action.started", seq, {
+            stageId: "spec",
+            actionId: "approve-outline",
+            idempotencyKey: `run-1:spec:approve-outline:replay-${seq}`,
+          }),
+        );
+    });
+    expect(listRequests).toBe(1);
+    expect(await screen.findByRole("heading", { name: "Captured proposal body" })).toBeTruthy();
+    expect(listRequests).toBe(2);
+    await new Promise((resolve) => window.setTimeout(resolve, 150));
+    expect(listRequests).toBe(2);
+  });
+
+  it("refreshes a stale approval and requires selecting the refreshed revision", async () => {
+    const revisionOne = reviewDocument("doc-1", 1, "# Proposal one", "Proposal");
+    const revisionTwo = reviewDocument("doc-2", 2, "# Proposal two", "Proposal");
+    let listRequests = 0;
+    let approvalPosts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/review-documents")) {
+        listRequests += 1;
+        const document = listRequests === 1 ? revisionOne : revisionTwo;
+        return jsonResponse(reviewDocumentsResponse([document], document));
+      }
+      if (url.endsWith("/review-documents/doc-1"))
+        return jsonResponse(reviewDocumentResponse(revisionOne));
+      if (url.endsWith("/review-documents/doc-2"))
+        return jsonResponse(reviewDocumentResponse(revisionTwo));
+      if (url.endsWith("/approvals/approve-outline") && init?.method === "POST") {
+        approvalPosts += 1;
+        return approvalPosts === 1
+          ? errorResponse(409, "Review changed or is unavailable. Refresh and review the current document before approving.")
+          : jsonResponse({ run: responseRun().run });
+      }
+      if (url.endsWith("/events")) throw new Error("SSE is not fetched");
+      return jsonResponse(responseRun());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<RunView runId="run-1" />);
+
+    expect(await screen.findByRole("heading", { name: "Proposal" })).toBeTruthy();
+    const firstApprove = screen.getByRole("button", { name: "Approve" });
+    await waitFor(() => expect(firstApprove.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(firstApprove);
+    expect(
+      await screen.findByText(/Select the current revision in Documents/),
+    ).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Proposal.*spec · revision 2/s })).toBeTruthy();
+    await waitFor(() => expect(approvalPosts).toBe(1));
+    expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: /Proposal.*spec · revision 2/s }));
+    expect(await screen.findByRole("heading", { name: "Proposal two" })).toBeTruthy();
+    expect(screen.queryByText(/Select the current revision in Documents/)).toBeNull();
+    const approve = screen.getByRole("button", { name: "Approve" });
+    await waitFor(() => expect(approve.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(approve);
+    await waitFor(() => expect(approvalPosts).toBe(2));
+    const approvalBodies = fetchMock.mock.calls
+      .filter(([url, init]) => String(url).endsWith("/approvals/approve-outline") && init?.method === "POST")
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(approvalBodies[1]).toMatchObject({
+      reviewedDocument: { documentId: "doc-2", revision: 2 },
+    });
   });
 });

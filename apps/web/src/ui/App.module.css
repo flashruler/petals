@@ -40,14 +40,34 @@
 .error { color: #a1443b; background: #fff1ee; padding: 11px 14px; border-radius: 7px; margin: 14px 0; }
 .formPage { max-width: 620px; margin: 0 auto; }
 .formPage > .muted { margin-bottom: 30px; }
-.issueForm { padding: 25px; border: 1px solid #e5e8e1; background: #fff; border-radius: 10px; display: grid; gap: 10px; }
-.issueForm label, .approvalCard label { color: #48534a; font-size: 12px; font-weight: 600; margin-top: 5px; }
-.issueForm input, .issueForm textarea, .issueForm select, .approvalCard textarea { width: 100%; border: 1px solid #dfe3dc; background: #fdfdfc; color: #273128; border-radius: 6px; outline: none; padding: 10px 11px; }
-.issueForm input:focus, .issueForm textarea:focus, .issueForm select:focus, .approvalCard textarea:focus { border-color: #6b9a73; box-shadow: 0 0 0 3px #e9f2e9; }
-.issueForm textarea, .approvalCard textarea { resize: vertical; line-height: 1.5; }
-.issueForm input::placeholder, .issueForm textarea::placeholder, .approvalCard textarea::placeholder { color: #a4aaa3; }
-.formActions { display: flex; justify-content: space-between; align-items: center; padding-top: 14px; }
-.formActions a { color: #788078; text-decoration: none; }
+.approvalCard label { color: #48534a; font-size: 12px; font-weight: 600; margin-top: 5px; }
+.approvalCard textarea { width: 100%; border: 1px solid #dfe3dc; background: #fdfdfc; color: #273128; border-radius: 6px; outline: none; padding: 10px 11px; }
+.approvalCard textarea:focus { border-color: #6b9a73; box-shadow: 0 0 0 3px #e9f2e9; }
+.approvalCard textarea { resize: vertical; line-height: 1.5; }
+.approvalCard textarea::placeholder { color: #a4aaa3; }
+.composer { display: grid; border: 1px solid #e2e5de; background: #fff; border-radius: 16px; box-shadow: 0 1px 2px #20251f0a, 0 8px 24px #20251f0d; transition: border-color .15s, box-shadow .15s; }
+.composer:focus-within { border-color: #a9c2ac; box-shadow: 0 0 0 4px #eaf2ea, 0 8px 24px #20251f0d; }
+.composerTitle, .composerBody { width: 100%; border: 0; outline: none; background: transparent; color: #273128; padding: 0 18px; }
+.composerTitle { padding-top: 16px; font-size: 16px; font-weight: 600; }
+.composerBody { padding-top: 8px; resize: none; line-height: 1.55; min-height: 110px; }
+.composerTitle::placeholder, .composerBody::placeholder { color: #a4aaa3; font-weight: 400; }
+.fileChips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 4px 18px 0; }
+.fileChips li { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px; background: #f1f3ef; color: #5d685f; padding: 3px 8px; font-size: 12px; }
+.composerBar { display: flex; align-items: center; gap: 8px; padding: 8px 10px 10px 12px; }
+.composerSpacer { flex: 1; }
+.iconButton { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: #7d877e; cursor: pointer; }
+.iconButton:hover, .visuallyHidden:focus-visible + .iconButton { background: #f1f3ef; color: #3d4a3f; }
+.pillSelect, .ghostSelect { appearance: none; border: 0; background: transparent; color: #4f5b51; font-size: 13px; font-weight: 500; border-radius: 8px; padding: 7px 10px; cursor: pointer; outline: none; }
+.pillSelect:hover, .pillSelect:focus-visible, .ghostSelect:hover:not(:disabled), .ghostSelect:focus-visible { background: #f1f3ef; }
+.sendButton { display: inline-grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 50%; background: #2f6540; color: #fff; cursor: pointer; }
+.sendButton:hover:not(:disabled) { background: #245432; }
+.sendButton:disabled { opacity: .4; cursor: default; }
+.sendButton[aria-busy="true"] { cursor: wait; }
+.visuallyHidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.composerFooter { display: flex; justify-content: space-between; align-items: center; padding: 8px 4px 0; }
+.composerFooter .ghostSelect { color: #69736b; padding-left: 8px; }
+.composerFooter a { color: #788078; text-decoration: none; font-size: 13px; }
+.composerFooter a:hover { color: #273f2d; }
 .backLink { display: inline-block; margin-bottom: 23px; }
 .runHeading { align-items: start; margin-bottom: 24px; }
 .runHeading .muted { max-width: 720px; white-space: pre-wrap; }

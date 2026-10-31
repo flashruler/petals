@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { Server as HttpServer } from "node:http";
+import { dirname, join, resolve } from "node:path";
 import { serve } from "@hono/node-server";
 import { createEngine, type AgentRuntime } from "@petals/engine";
 import { flowPipeline } from "@petals/engine/pipelines/flow";
@@ -34,7 +35,8 @@ export type ServerOptions = {
 };
 
 export async function createServer(options: ServerOptions = {}) {
-  const store = openStore(options.dbPath ?? defaultDatabasePath());
+  const dbPath = options.dbPath ?? defaultDatabasePath();
+  const store = openStore(dbPath);
   let engine: ReturnType<typeof createEngine> | undefined;
   let runtime: RuntimeWithProjects | undefined;
   try {
@@ -69,7 +71,13 @@ export async function createServer(options: ServerOptions = {}) {
             beforeListProjects: options.fakeBeforeListProjects,
             onLaunch: options.fakeOnLaunch,
           })
-        : await createT3Runtime({ authMode: t3AuthMode }));
+        : await createT3Runtime({
+            authMode: t3AuthMode,
+            oauthCachePath:
+              dbPath === ":memory:"
+                ? undefined
+                : join(dirname(resolve(dbPath)), "t3-oauth.json"),
+          }));
     const activeEngine = createEngine({
       runtime,
       store,

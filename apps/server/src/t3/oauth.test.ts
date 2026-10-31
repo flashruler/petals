@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
+import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { authenticateT3OAuth } from "./oauth.js";
+import { authenticateT3OAuth, forgetT3OAuthToken } from "./oauth.js";
 
 const origin = "http://127.0.0.1:3773";
 const fullScope =
@@ -26,6 +29,59 @@ function callbackFrom(url: URL, params: Record<string, string>) {
 }
 
 describe("T3 OAuth bootstrap", () => {
+  it("reuses the cached token, then the cached client after the token is rejected", async () => {
+    const cachePath = join(
+      await mkdtemp(join(tmpdir(), "petals-oauth-")),
+      "t3-oauth.json",
+    );
+    const paths: string[] = [];
+    const clientIds: string[] = [];
+    const options = {
+      cachePath,
+      fetcher: async (input: RequestInfo | URL) => {
+        const url = String(input);
+        paths.push(new URL(url).pathname);
+        if (url.endsWith("/oauth/mcp/register"))
+          return Response.json({ client_id: "kept-client" }, { status: 201 });
+        return responseForToken();
+      },
+      onAuthorize: async (url: URL) => {
+        clientIds.push(url.searchParams.get("client_id")!);
+        await callbackFrom(url, {
+          state: url.searchParams.get("state")!,
+          code: "code",
+        });
+      },
+    };
+    // expires_in 60s is inside the 60s refresh margin, so give the fixture a longer life.
+    const longLived = async (input: RequestInfo | URL) => {
+      const response = await options.fetcher(input);
+      if (!String(input).endsWith("/oauth/mcp/token")) return response;
+      return Response.json({ ...(await response.json()), expires_in: 3600 });
+    };
+
+    expect(
+      await authenticateT3OAuth(origin, { ...options, fetcher: longLived }),
+    ).toBe("oauth-session-secret");
+    expect((await stat(cachePath)).mode & 0o777).toBe(0o600);
+    expect(
+      await authenticateT3OAuth(origin, { ...options, fetcher: longLived }),
+    ).toBe("oauth-session-secret");
+    expect(paths).toEqual(["/oauth/mcp/register", "/oauth/mcp/token"]);
+
+    await forgetT3OAuthToken(cachePath);
+    expect(await readFile(cachePath, "utf8")).not.toContain(
+      "oauth-session-secret",
+    );
+    await authenticateT3OAuth(origin, { ...options, fetcher: longLived });
+    expect(paths).toEqual([
+      "/oauth/mcp/register",
+      "/oauth/mcp/token",
+      "/oauth/mcp/token",
+    ]);
+    expect(clientIds).toEqual(["kept-client", "kept-client"]);
+  });
+
   it("registers a loopback client, uses PKCE S256 and exchanges the one-use code", async () => {
     const requests: Array<{ url: string; init?: RequestInit }> = [];
     let challenge = "";

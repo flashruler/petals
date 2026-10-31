@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { isIP } from "node:net";
+import { type AddressInfo, isIP } from "node:net";
+import { dirname } from "node:path";
 
 const FULL_ACCESS_SCOPES = [
   "orchestration:read",
@@ -14,7 +16,57 @@ export type T3OAuthOptions = {
   onAuthorize?: (url: URL) => void | Promise<void>;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** File that keeps the client registration and token across restarts. */
+  cachePath?: string;
 };
+
+type OAuthCache = {
+  origin: string;
+  clientId: string;
+  port: number;
+  accessToken?: string;
+  expiresAt?: number;
+};
+
+async function readCache(
+  path: string,
+  origin: string,
+): Promise<OAuthCache | undefined> {
+  try {
+    const cache = JSON.parse(await readFile(path, "utf8")) as OAuthCache;
+    if (
+      cache.origin !== origin ||
+      typeof cache.clientId !== "string" ||
+      !cache.clientId ||
+      !Number.isInteger(cache.port) ||
+      cache.port <= 0 ||
+      cache.port > 65535
+    )
+      return undefined;
+    return cache;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeCache(path: string, cache: OAuthCache): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await writeFile(path, JSON.stringify(cache), { mode: 0o600 });
+}
+
+/** Drops a rejected token but keeps the client so re-approval reuses it. */
+export async function forgetT3OAuthToken(path: string): Promise<void> {
+  try {
+    const {
+      accessToken: _token,
+      expiresAt: _expiry,
+      ...client
+    } = JSON.parse(await readFile(path, "utf8")) as OAuthCache;
+    await writeCache(path, client);
+  } catch {
+    await rm(path, { force: true });
+  }
+}
 
 export function validateT3OAuthOrigin(value: string): string {
   let url: URL;
@@ -62,6 +114,17 @@ export async function authenticateT3OAuth(
   options: T3OAuthOptions = {},
 ): Promise<string> {
   const origin = validateT3OAuthOrigin(inputOrigin);
+  const cached = options.cachePath
+    ? await readCache(options.cachePath, origin)
+    : undefined;
+  if (
+    cached?.accessToken &&
+    typeof cached.expiresAt === "number" &&
+    cached.expiresAt > Date.now() + 60_000
+  )
+    return cached.accessToken;
+  // Removed until sign-in succeeds, so a client T3 no longer knows re-registers next start.
+  if (options.cachePath) await rm(options.cachePath, { force: true });
   const fetcher = options.fetcher ?? fetch;
   const state = randomBytes(32).toString("base64url");
   const verifier = randomVerifier();
@@ -189,48 +252,60 @@ export async function authenticateT3OAuth(
         fail(new Error("T3 sign-in timed out. Restart Petals to try again.")),
       timeoutMs,
     );
-    const address = await withinDeadline(
-      new Promise<import("node:net").AddressInfo>((resolve, reject) => {
-        callback.once("error", reject);
-        callback.listen(0, "127.0.0.1", () => {
-          const listening = callback.address();
-          if (!listening || typeof listening === "string") {
-            reject(new Error("T3 callback listener failed."));
-            return;
-          }
-          resolve(listening);
-        });
-      }),
-    );
+    const listen = (port: number) =>
+      withinDeadline(
+        new Promise<AddressInfo>((resolve, reject) => {
+          callback.once("error", reject);
+          callback.listen(port, "127.0.0.1", () => {
+            const listening = callback.address();
+            if (!listening || typeof listening === "string") {
+              reject(new Error("T3 callback listener failed."));
+              return;
+            }
+            resolve(listening);
+          });
+        }),
+      );
+    // The registered redirect URI pins the port, so reuse it to reuse the client.
+    let address: AddressInfo | undefined;
+    if (cached) address = await listen(cached.port).catch(() => undefined);
+    address ??= await listen(0);
     redirectUri = `http://127.0.0.1:${address.port}/oauth/callback`;
 
-    const registration = await withinDeadline(
-      fetcher(`${origin}/oauth/mcp/register`, {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          client_name: "Petals",
-          redirect_uris: [redirectUri],
-          token_endpoint_auth_method: "none",
+    let clientId =
+      cached && address.port === cached.port ? cached.clientId : "";
+    if (!clientId) {
+      const registration = await withinDeadline(
+        fetcher(`${origin}/oauth/mcp/register`, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            client_name: "Petals",
+            redirect_uris: [redirectUri],
+            token_endpoint_auth_method: "none",
+          }),
+          signal: controller.signal,
         }),
-        signal: controller.signal,
-      }),
-    );
-    await requireOk(registration, "client registration");
-    const registered = responseJson(await withinDeadline(registration.json()));
-    if (
-      typeof registered.client_id !== "string" ||
-      registered.client_id.length === 0
-    )
-      throw new Error("T3 OAuth registration returned an invalid client.");
+      );
+      await requireOk(registration, "client registration");
+      const registered = responseJson(
+        await withinDeadline(registration.json()),
+      );
+      if (
+        typeof registered.client_id !== "string" ||
+        registered.client_id.length === 0
+      )
+        throw new Error("T3 OAuth registration returned an invalid client.");
+      clientId = registered.client_id;
+    }
 
     const authorization = new URL(`${origin}/oauth/mcp/authorize`);
     authorization.search = new URLSearchParams({
       response_type: "code",
-      client_id: registered.client_id,
+      client_id: clientId,
       redirect_uri: redirectUri,
       state,
       resource: `${origin}/mcp`,
@@ -255,7 +330,7 @@ export async function authenticateT3OAuth(
       grant_type: "authorization_code",
       code,
       redirect_uri: redirectUri,
-      client_id: registered.client_id,
+      client_id: clientId,
       code_verifier: verifier,
       resource: `${origin}/mcp`,
     });
@@ -287,6 +362,15 @@ export async function authenticateT3OAuth(
       throw new Error(
         `T3 did not grant the required Full access session (granted scopes: ${scopes.join(" ") || "none"}).`,
       );
+    if (options.cachePath)
+      // A lost cache only costs a re-approval next start.
+      await writeCache(options.cachePath, {
+        origin,
+        clientId,
+        port: address.port,
+        accessToken: token.access_token,
+        expiresAt: Date.now() + token.expires_in * 1000,
+      }).catch(() => undefined);
     return token.access_token;
   } catch (error) {
     if (lifecycleError) throw lifecycleError;

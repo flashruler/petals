@@ -18,7 +18,11 @@ import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { authenticateT3OAuth, type T3OAuthOptions } from "./oauth.js";
+import {
+  authenticateT3OAuth,
+  forgetT3OAuthToken,
+  type T3OAuthOptions,
+} from "./oauth.js";
 
 const execFile = promisify(execFileCallback);
 const protocolVersion = "2025-06-18";
@@ -77,6 +81,7 @@ export type T3RuntimeOptions = {
   oauthFetcher?: typeof fetch;
   onAuthorize?: T3OAuthOptions["onAuthorize"];
   oauthTimeoutMs?: number;
+  oauthCachePath?: string;
   signal?: AbortSignal;
 };
 
@@ -407,6 +412,7 @@ export async function createT3Runtime(options: T3RuntimeOptions = {}): Promise<
       fetcher: options.oauthFetcher ?? options.fetcher,
       onAuthorize: options.onAuthorize,
       timeoutMs: options.oauthTimeoutMs,
+      cachePath: options.oauthCachePath,
       signal: options.signal,
     });
   } else {
@@ -460,10 +466,13 @@ export async function createT3Runtime(options: T3RuntimeOptions = {}): Promise<
       }
       sessionId ??= response.headers.get("mcp-session-id") ?? undefined;
       if (response.status === 401 && attempt === 0) {
-        if (authMode === "oauth")
+        if (authMode === "oauth") {
+          if (options.oauthCachePath)
+            await forgetT3OAuthToken(options.oauthCachePath);
           throw new Error(
             "T3 OAuth session expired; restart Petals and approve access again.",
           );
+        }
         try {
           token = (await mint()).trim();
         } catch {

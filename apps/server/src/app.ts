@@ -3,10 +3,17 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
   approvalRequestSchema,
   createIssueRequestSchema,
+  reviewDocumentResponseSchema,
+  reviewDocumentsResponseSchema,
   type Project,
   type RunEvent,
 } from "@petals/contracts";
-import { createEngine, project } from "@petals/engine";
+import {
+  ApprovalReviewError,
+  createEngine,
+  pendingReviewDocument,
+  project,
+} from "@petals/engine";
 import type { IssueSource } from "./issue-source.js";
 import type { EventStoreHandle } from "./db/store.js";
 
@@ -111,6 +118,61 @@ export function createApp({
     });
   });
 
+  app.get("/api/runs/:id/review-documents", async (c) => {
+    const entry = await store.getRun(c.req.param("id"));
+    ensureActive(c, requestTokens);
+    if (!entry || !project(entry.events))
+      return c.json({ error: "Run not found." }, 404);
+    return c.json(
+      reviewDocumentsResponseSchema.parse({
+        documents: entry.events.flatMap((event) =>
+          event.type === "review.document.captured"
+            ? [
+                {
+                  runId: event.runId,
+                  documentId: event.documentId,
+                  sourceOutputId: event.sourceOutputId,
+                  stageId: event.stageId,
+                  actionId: event.actionId,
+                  title: event.title,
+                  revision: event.revision,
+                },
+              ]
+            : [],
+        ),
+        pendingApproval: pendingReviewDocument(entry.events),
+      }),
+    );
+  });
+
+  app.get("/api/runs/:id/review-documents/:documentId", async (c) => {
+    const entry = await store.getRun(c.req.param("id"));
+    ensureActive(c, requestTokens);
+    if (!entry || !project(entry.events))
+      return c.json({ error: "Run not found." }, 404);
+    const found = entry.events.find(
+      (event) =>
+        event.type === "review.document.captured" &&
+        event.documentId === c.req.param("documentId"),
+    );
+    if (!found || found.type !== "review.document.captured")
+      return c.json({ error: "Review document not found." }, 404);
+    return c.json(
+      reviewDocumentResponseSchema.parse({
+        document: {
+          runId: found.runId,
+          documentId: found.documentId,
+          sourceOutputId: found.sourceOutputId,
+          stageId: found.stageId,
+          actionId: found.actionId,
+          title: found.title,
+          revision: found.revision,
+          markdown: found.markdown,
+        },
+      }),
+    );
+  });
+
   app.post("/api/issues", async (c) => {
     const parsed = await parseBody(
       c.req.raw,
@@ -138,8 +200,10 @@ export function createApp({
     ensureActive(c, requestTokens);
     try {
       await engine.approve(runId, actionId, parsed);
-    } catch {
+    } catch (error) {
       ensureActive(c, requestTokens);
+      if (error instanceof ApprovalReviewError)
+        throw new ApiError(409, error.message);
       throw new ApiError(409, "Approval is not currently awaited.");
     }
     ensureActive(c, requestTokens);

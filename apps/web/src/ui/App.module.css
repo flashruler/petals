@@ -87,6 +87,45 @@
 .approvalCard label { margin-top: 3px; }
 .approvalCard label span { color: #9ba39a; font-weight: 400; }
 .approvalCard textarea { font-size: 12px; }
+.reviewWorkspace { display: grid; grid-template-columns: minmax(250px, .78fr) minmax(0, 1.7fr); align-items: start; gap: 16px; margin: 18px 0 24px; }
+.reviewWorkspaceSingle { grid-template-columns: minmax(0, 1fr); }
+.reviewApproval, .documentsPanel { min-width: 0; margin: 0; }
+.reviewApproval { padding: 16px; }
+.staleNotice { background: #fff2d8; border: 1px solid #f0dba8; border-radius: 6px; padding: 9px; }
+.documentsPanel { display: grid; gap: 12px; border: 1px solid #e3e7df; border-radius: 9px; padding: 16px; background: #fff; }
+.documentsHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.documentsHeader .eyebrow { margin-bottom: 4px; }
+.documentsHeader h2 { margin: 0; font-size: 18px; }
+.documentChoices { display: flex; gap: 8px; overflow-x: auto; padding: 1px 1px 5px; }
+.documentChoice { display: grid; flex: 0 0 auto; gap: 4px; min-width: 160px; max-width: 260px; padding: 9px 11px; border: 1px solid #e2e6df; border-radius: 7px; background: #fafbf9; color: #4f5b51; text-align: left; cursor: pointer; }
+.documentChoice:hover, .documentChoice:focus-visible { border-color: #7b9b7d; outline: 2px solid #e2eee2; }
+.documentChoiceSelected { border-color: #5b8b62; background: #f1f7f0; }
+.documentChoice strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.documentChoice span, .documentTitle p { color: #7b867c; font: 10px "DM Mono", monospace; }
+.currentRevision, .oldRevision { display: inline-flex; width: fit-content; border-radius: 20px; padding: 3px 7px; color: #39744a; background: #e7f3e8; font-size: 10px; font-weight: 600; }
+.oldRevision { color: #896b33; background: #fff2d8; }
+.documentContent { min-width: 0; border-top: 1px solid #edf0eb; padding-top: 12px; }
+.documentTitle { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; margin-bottom: 10px; }
+.documentTitle h3 { margin: 0; color: #303a31; font-size: 15px; }
+.documentTitle p { margin: 0; }
+.markdown { max-height: min(72vh, 900px); overflow: auto; padding: 2px 8px 4px 1px; color: #364137; line-height: 1.6; overflow-wrap: anywhere; }
+.markdown > :first-child { margin-top: 0; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4 { color: #29342a; line-height: 1.25; margin: 1.3em 0 .55em; }
+.markdown h1 { font-size: 1.55em; }
+.markdown h2 { font-size: 1.3em; }
+.markdown h3 { font-size: 1.12em; }
+.markdown p, .markdown ul, .markdown ol, .markdown blockquote { margin: .65em 0; }
+.markdown ul, .markdown ol { padding-left: 1.6em; }
+.markdown li + li { margin-top: .25em; }
+.markdown blockquote { border-left: 3px solid #d7e2d6; padding-left: 12px; color: #657166; }
+.markdown :not(pre) > code { background: #f0f2ee; border-radius: 4px; padding: 2px 4px; font: .92em "DM Mono", monospace; }
+.markdown pre { max-width: 100%; overflow: auto; border: 1px solid #e5e9e2; border-radius: 7px; padding: 12px; background: #f6f7f4; line-height: 1.5; tab-size: 2; }
+.markdown pre code { font: 11px/1.55 "DM Mono", monospace; white-space: pre; }
+.markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.markdown th, .markdown td { border: 1px solid #e1e6df; padding: 6px 9px; text-align: left; }
+.markdown th { background: #f4f6f2; }
+.markdown a { color: #2f6540; text-decoration: underline; text-underline-offset: 2px; }
+.omittedImage { color: #7b867c; font-style: italic; }
 .secondaryButton { padding: 8px; border-radius: 6px; border: 1px solid #e0e3dc; background: #fff; color: #566157; font-size: 11px; font-weight: 600; cursor: pointer; }
 .secondaryButton:hover:not(:disabled) { background: #f2f5f0; }
 .taskList { border-top: 1px solid #edf0eb; padding-top: 7px; display: grid; gap: 7px; }
@@ -106,4 +145,7 @@
   .runRow > :nth-child(5) { grid-column: 2; grid-row: 2; text-align: right; }
   .stageColumn { flex-basis: 215px; }
   .doneColumn { flex-basis: 165px; }
+  .reviewWorkspace { grid-template-columns: minmax(0, 1fr); }
+  .documentsPanel { padding: 13px; }
+  .markdown { max-height: 65vh; }
 }

@@ -303,6 +303,16 @@ const deferred = () => {
 const needsInput = (summary: string, question: string) => ({
   replyText: `\`\`\`petals\n{"status":"needs_input","summary":"${summary}","question":"${question}"}\n\`\`\``,
 });
+const reviewReply = (
+  markdown: string,
+  status: "done" | "needs_input" = "needs_input",
+) => ({
+  replyText: `${markdown}\n\n\`\`\`petals\n${JSON.stringify({
+    status,
+    summary: "Ready",
+    ...(status === "needs_input" ? { question: "Review?" } : {}),
+  })}\n\`\`\``,
+});
 const waitUntil = async (
   predicate: () => boolean,
   message = "condition not reached",
@@ -554,6 +564,122 @@ describe("engine", () => {
     ).toBe("succeeded");
   });
 
+  it("captures complete Markdown snapshots and assigns revisions across changes", async () => {
+    const runtime = new FakeRuntime();
+    runtime.waits.push(
+      reviewReply("# First draft\n\n```ts\nconst x = 1;\n```"),
+      reviewReply("# Revised draft\n\nNew complete content.", "done"),
+    );
+    const specStage = pipeline.stages.find((stage) => stage.id === "spec")!;
+    const { store, engine } = engineFor(
+      runtime,
+      new MemoryStore(),
+      { ...pipeline, stages: [specStage] },
+    );
+    const run = await engine.startRun(issue);
+    await waitUntil(() => started(store, run.id, "outline"));
+    await engine.approve(run.id, "outline", {
+      decision: "changes_requested",
+      comment: "Revise the draft",
+    });
+    await waitUntil(
+      () =>
+        runEvents(store, run.id).filter(
+          (event) => event.type === "review.document.captured",
+        ).length === 2,
+    );
+    const documents = runEvents(store, run.id).filter(
+      (event) => event.type === "review.document.captured",
+    );
+    expect(documents).toMatchObject([
+      {
+        title: "First draft",
+        revision: 1,
+        stageId: "spec",
+        actionId: "spec",
+        markdown: "# First draft\n\n```ts\nconst x = 1;\n```",
+      },
+      {
+        title: "Revised draft",
+        revision: 2,
+        stageId: "spec",
+        actionId: "spec",
+        markdown: "# Revised draft\n\nNew complete content.",
+      },
+    ]);
+    expect(documents[0]?.sourceOutputId).not.toBe(
+      documents[1]?.sourceOutputId,
+    );
+  });
+
+  it("deduplicates repeated output receipts and records oversized documents without failing the verdict", async () => {
+    const repeatedRuntime = new FakeRuntime();
+    repeatedRuntime.branchReceipt = {
+      runId: "same-output-run",
+      messageId: "same-output-message",
+    };
+    repeatedRuntime.waits.push(
+      reviewReply("# Same document\n\nSame content."),
+      reviewReply("# Same document\n\nSame content."),
+    );
+    repeatedRuntime.send = async () => ({
+      runId: "same-output-run",
+      messageId: "same-output-message",
+    });
+    const specStage = pipeline.stages.find((stage) => stage.id === "spec")!;
+    const { store, engine } = engineFor(
+      repeatedRuntime,
+      new MemoryStore(),
+      { ...pipeline, stages: [specStage] },
+    );
+    const run = await engine.startRun(issue);
+    await waitUntil(() => started(store, run.id, "outline"));
+    await engine.approve(run.id, "outline", {
+      decision: "changes_requested",
+      comment: "Retry this delivery",
+    });
+    await waitUntil(
+      () =>
+        runEvents(store, run.id).filter(
+          (event) => event.type === "action.needs_input" && event.actionId === "spec",
+        ).length === 2,
+    );
+    expect(
+      runEvents(store, run.id).filter(
+        (event) => event.type === "review.document.captured",
+      ),
+    ).toHaveLength(1);
+
+    const oversizedRuntime = new FakeRuntime();
+    oversizedRuntime.waits.push(
+      reviewReply(`# Large draft\n\n${"x".repeat(256 * 1024)}`),
+    );
+    const oversized = engineFor(
+      oversizedRuntime,
+      new MemoryStore(),
+      { ...pipeline, stages: [specStage] },
+    );
+    const largeRun = await oversized.engine.startRun(issue);
+    await waitUntil(() => started(oversized.store, largeRun.id, "outline"));
+    expect(
+      runEvents(oversized.store, largeRun.id).some(
+        (event) =>
+          event.type === "review.document.rejected" &&
+          event.reason === "too_large",
+      ),
+    ).toBe(true);
+    expect(
+      runEvents(oversized.store, largeRun.id).some(
+        (event) => event.type === "action.needs_input" && event.actionId === "spec",
+      ),
+    ).toBe(true);
+    expect(
+      runEvents(oversized.store, largeRun.id).some(
+        (event) => event.type === "action.failed" && event.actionId === "spec",
+      ),
+    ).toBe(false);
+  });
+
   it("fails visibly when an agent turn has no petals block", async () => {
     const runtime = new FakeRuntime();
     runtime.waits.push({ replyText: "No structured result." });
@@ -563,6 +689,29 @@ describe("engine", () => {
     expect(
       runEvents(store, run.id).find((event) => event.type === "action.failed"),
     ).toMatchObject({ reason: "turn ended without a petals result" });
+    expect(
+      runEvents(store, run.id).some(
+        (event) => event.type === "review.document.captured",
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps malformed verdicts on the existing failed-turn path", async () => {
+    const runtime = new FakeRuntime();
+    runtime.waits.push({
+      replyText: '# Draft\n\n```petals\n{"status":"done",}\n```',
+    });
+    const { store, engine } = engineFor(runtime);
+    const run = await engine.startRun(issue);
+    await waitUntil(() => terminal(store, run.id));
+    expect(
+      runEvents(store, run.id).find((event) => event.type === "action.failed"),
+    ).toMatchObject({ reason: "turn ended without a petals result" });
+    expect(
+      runEvents(store, run.id).some(
+        (event) => event.type.startsWith("review.document."),
+      ),
+    ).toBe(false);
   });
 
   it("keeps waiting through pending T3 requests", async () => {

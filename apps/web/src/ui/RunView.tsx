@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   project,
   type RunProjection,
@@ -7,6 +9,9 @@ import {
 import {
   runEventSchema,
   type GetRunResponse,
+  type ReviewDocumentIdentity,
+  type ReviewDocumentResponse,
+  type ReviewDocumentsResponse,
   type RunEvent,
 } from "@petals/contracts";
 import { api } from "../api";
@@ -26,12 +31,109 @@ function RunViewSession({ runId }: { runId: string }) {
   const [actionError, setActionError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [comment, setComment] = useState("");
+  const [reviewDocuments, setReviewDocuments] =
+    useState<ReviewDocumentsResponse | null>(null);
+  const [documentsLoading, setDocumentsLoading] = useState(true);
+  const [documentsError, setDocumentsError] = useState("");
+  const [selectedDocumentId, setSelectedDocumentId] = useState("");
+  const [documentContent, setDocumentContent] =
+    useState<ReviewDocumentResponse["document"] | null>(null);
+  const [documentLoading, setDocumentLoading] = useState(false);
+  const [documentError, setDocumentError] = useState("");
+  const [documentReload, setDocumentReload] = useState(0);
+  const [reviewedDocumentId, setReviewedDocumentId] = useState("");
+  const [staleApprovalMessage, setStaleApprovalMessage] = useState("");
   const lock = useRef(false);
   const sessionActive = useRef(true);
+  const documentListRequest = useRef(0);
+  const documentListInFlight = useRef<Promise<boolean> | null>(null);
+  const documentRefreshTimer = useRef<number | null>(null);
+  const queuedDocumentRefresh = useRef(false);
+  const preferPendingRefresh = useRef(false);
+  const pendingDocumentId =
+    reviewDocuments?.pendingApproval?.document?.documentId;
+  const selectedDocumentRevision = reviewDocuments?.documents.find(
+    (document) => document.documentId === selectedDocumentId,
+  )?.revision;
+  const requireManualReview = useRef(false);
+
+  async function loadReviewDocuments(preferPending = false) {
+    if (documentListInFlight.current) {
+      if (preferPending) {
+        queuedDocumentRefresh.current = true;
+        preferPendingRefresh.current = true;
+      }
+      return documentListInFlight.current;
+    }
+    const requestId = ++documentListRequest.current;
+    setDocumentsLoading(true);
+    setDocumentsError("");
+    let request!: Promise<boolean>;
+    request = (async () => {
+      try {
+        const result = await api.reviewDocuments(runId);
+        if (
+          !sessionActive.current ||
+          requestId !== documentListRequest.current
+        )
+          return false;
+        setReviewDocuments(result);
+        setSelectedDocumentId((current) => {
+          if (preferPending && result.pendingApproval?.document)
+            return result.pendingApproval.document.documentId;
+          if (
+            current &&
+            result.documents.some((item) => item.documentId === current)
+          )
+            return current;
+          return (
+            result.pendingApproval?.document?.documentId ??
+            result.documents.at(-1)?.documentId ??
+            ""
+          );
+        });
+        return true;
+      } catch (reason) {
+        if (sessionActive.current && requestId === documentListRequest.current)
+          setDocumentsError(
+            readableError(reason, "Could not load review documents."),
+          );
+        return false;
+      } finally {
+        if (sessionActive.current && requestId === documentListRequest.current)
+          setDocumentsLoading(false);
+        if (documentListInFlight.current === request) {
+          documentListInFlight.current = null;
+          if (queuedDocumentRefresh.current)
+            scheduleReviewDocumentRefresh(preferPendingRefresh.current);
+        }
+      }
+    })();
+    documentListInFlight.current = request;
+    return request;
+  }
+
+  function scheduleReviewDocumentRefresh(preferPending = false) {
+    if (!sessionActive.current) return;
+    queuedDocumentRefresh.current = true;
+    preferPendingRefresh.current ||= preferPending;
+    if (documentListInFlight.current) return;
+    if (documentRefreshTimer.current !== null)
+      window.clearTimeout(documentRefreshTimer.current);
+    documentRefreshTimer.current = window.setTimeout(() => {
+      documentRefreshTimer.current = null;
+      if (!queuedDocumentRefresh.current || !sessionActive.current) return;
+      const preferCurrent = preferPendingRefresh.current;
+      queuedDocumentRefresh.current = false;
+      preferPendingRefresh.current = false;
+      void loadReviewDocuments(preferCurrent);
+    }, 100);
+  }
 
   useEffect(() => {
     let active = true;
     sessionActive.current = true;
+    requireManualReview.current = false;
     api
       .run(runId)
       .then((result) => {
@@ -58,6 +160,7 @@ function RunViewSession({ runId }: { runId: string }) {
               : "Could not load this run.",
           );
       });
+    void loadReviewDocuments(true);
     const source = new EventSource(
       `/api/runs/${encodeURIComponent(runId)}/events`,
     );
@@ -71,6 +174,19 @@ function RunViewSession({ runId }: { runId: string }) {
         }
         setLiveError("");
         setEvents((current) => mergeEvents(current, [parsed.data]));
+        if (
+          parsed.data.type === "review.document.captured" ||
+          parsed.data.type === "review.document.rejected" ||
+          parsed.data.type === "action.needs_input" ||
+          parsed.data.type === "action.started" ||
+          parsed.data.type === "approval.approved" ||
+          parsed.data.type === "approval.changes_requested"
+        )
+          scheduleReviewDocumentRefresh(
+            parsed.data.type === "review.document.captured" ||
+              parsed.data.type === "action.started" ||
+              parsed.data.type === "action.needs_input",
+          );
       } catch {
         setLiveError("A live update could not be read and was ignored.");
       }
@@ -82,21 +198,93 @@ function RunViewSession({ runId }: { runId: string }) {
     return () => {
       active = false;
       sessionActive.current = false;
+      if (documentRefreshTimer.current !== null)
+        window.clearTimeout(documentRefreshTimer.current);
+      documentRefreshTimer.current = null;
+      queuedDocumentRefresh.current = false;
+      preferPendingRefresh.current = false;
       source.removeEventListener("message", onMessage as EventListener);
       source.close();
     };
   }, [runId]);
 
+  useEffect(() => {
+    if (!selectedDocumentId) {
+      setDocumentContent(null);
+      setDocumentLoading(false);
+      setDocumentError("");
+      return;
+    }
+    let active = true;
+    setDocumentContent(null);
+    setDocumentLoading(true);
+    setDocumentError("");
+    api
+      .reviewDocument(runId, selectedDocumentId)
+      .then(({ document }) => {
+        if (!active || !sessionActive.current) return;
+        setDocumentContent(document);
+        if (
+          !requireManualReview.current &&
+          document.documentId === pendingDocumentId
+        )
+          setReviewedDocumentId(document.documentId);
+      })
+      .catch((reason: unknown) => {
+        if (!active || !sessionActive.current) return;
+        setDocumentError(
+          readableError(reason, "Could not load this review document."),
+        );
+      })
+      .finally(() => {
+        if (active && sessionActive.current) setDocumentLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [runId, selectedDocumentId, selectedDocumentRevision, documentReload]);
+
   const projection = useMemo(() => project(events), [events]);
+  const selectedDocumentMetadata = reviewDocuments?.documents.find(
+    (document) => document.documentId === selectedDocumentId,
+  );
 
   async function submitApproval(decision: "approve" | "changes_requested") {
     const awaiting = projection?.awaitingApproval;
     if (!awaiting || lock.current) return;
+    const pending = reviewDocuments?.pendingApproval;
+    const reviewedDocument =
+      decision === "approve" &&
+      pending?.stageId === awaiting.stageId &&
+      pending.actionId === awaiting.actionId &&
+      pending.documentRequired &&
+      pending.document &&
+      selectedDocumentId === pending.document.documentId &&
+      documentContent?.documentId === pending.document.documentId &&
+      reviewedDocumentId === pending.document.documentId
+        ? identityOf(pending.document)
+        : undefined;
+    if (
+      decision === "approve" &&
+      (!reviewDocuments || documentsLoading || documentsError ||
+        pending?.stageId !== awaiting.stageId ||
+        pending.actionId !== awaiting.actionId ||
+        (pending.documentRequired && !reviewedDocument))
+    ) {
+      setActionError(
+        "Load and review the current required document before approving.",
+      );
+      return;
+    }
     lock.current = true;
     setSubmitting(true);
     setActionError("");
     try {
-      await api.approve(runId, awaiting.actionId, { decision, comment });
+      await api.approve(runId, awaiting.actionId, {
+        decision,
+        comment,
+        ...(reviewedDocument ? { reviewedDocument } : {}),
+      });
       if (!sessionActive.current) return;
       setComment("");
       const refreshed = await api.run(runId);
@@ -104,12 +292,28 @@ function RunViewSession({ runId }: { runId: string }) {
       setInitial(refreshed);
       setEvents((current) => mergeEvents(current, refreshed.events));
     } catch (reason) {
-      if (sessionActive.current)
-        setActionError(
-          reason instanceof Error
-            ? reason.message
-            : "Could not submit approval.",
-        );
+      if (sessionActive.current) {
+        const message = readableError(reason, "Could not submit approval.");
+        if (/Refresh and review/i.test(message)) {
+          requireManualReview.current = true;
+          setReviewedDocumentId("");
+          setStaleApprovalMessage(
+            "The pending proposal changed. Select the current revision in Documents to confirm you’ve reviewed it before approving.",
+          );
+          setActionError("");
+          await Promise.all([
+            api
+              .run(runId)
+              .then((refreshed) => {
+                if (!sessionActive.current) return;
+                setInitial(refreshed);
+                setEvents((current) => mergeEvents(current, refreshed.events));
+              })
+              .catch(() => undefined),
+            loadReviewDocuments(true),
+          ]);
+        } else setActionError(message);
+      }
     } finally {
       lock.current = false;
       if (sessionActive.current) setSubmitting(false);
@@ -169,6 +373,31 @@ function RunViewSession({ runId }: { runId: string }) {
       liveError={liveError}
       onApproval={submitApproval}
       onStop={stop}
+      reviewDocuments={reviewDocuments}
+      documentsLoading={documentsLoading}
+      documentsError={documentsError}
+      onRetryDocuments={() => void loadReviewDocuments(true)}
+      selectedDocumentId={selectedDocumentId}
+      onSelectDocument={(documentId) => {
+        setSelectedDocumentId(documentId);
+        if (documentId === pendingDocumentId) {
+          setReviewedDocumentId(documentId);
+          requireManualReview.current = false;
+          setStaleApprovalMessage("");
+        }
+      }}
+      documentContent={
+        selectedDocumentMetadata &&
+        documentContent &&
+        sameIdentity(selectedDocumentMetadata, documentContent)
+          ? documentContent
+          : null
+      }
+      documentLoading={documentLoading}
+      documentError={documentError}
+      onRetryDocument={() => setDocumentReload((current) => current + 1)}
+      reviewedDocumentId={reviewedDocumentId}
+      staleApprovalMessage={staleApprovalMessage}
     />
   );
 }
@@ -190,6 +419,18 @@ export function RunDetails({
   liveError,
   onApproval,
   onStop,
+  reviewDocuments,
+  documentsLoading = false,
+  documentsError = "",
+  onRetryDocuments = () => undefined,
+  selectedDocumentId = "",
+  onSelectDocument = () => undefined,
+  documentContent = null,
+  documentLoading = false,
+  documentError = "",
+  onRetryDocument = () => undefined,
+  reviewedDocumentId = "",
+  staleApprovalMessage = "",
 }: {
   projection: RunProjection;
   projectName?: string;
@@ -200,6 +441,18 @@ export function RunDetails({
   liveError: string;
   onApproval(decision: "approve" | "changes_requested"): void;
   onStop(): void;
+  reviewDocuments?: ReviewDocumentsResponse | null;
+  documentsLoading?: boolean;
+  documentsError?: string;
+  onRetryDocuments?: () => void;
+  selectedDocumentId?: string;
+  onSelectDocument?: (documentId: string) => void;
+  documentContent?: ReviewDocumentResponse["document"] | null;
+  documentLoading?: boolean;
+  documentError?: string;
+  onRetryDocument?: () => void;
+  reviewedDocumentId?: string;
+  staleApprovalMessage?: string;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const actionDisplays = useMemo(() => {
@@ -236,6 +489,49 @@ export function RunDetails({
     awaitingAction?.question ??
     awaitingAction?.summary ??
     projection.lastSummary;
+  const pendingDocument = reviewDocuments?.pendingApproval;
+  const pendingMatches = Boolean(
+    projection.awaitingApproval &&
+      pendingDocument?.stageId === projection.awaitingApproval.stageId &&
+      pendingDocument.actionId === projection.awaitingApproval.actionId,
+  );
+  const selectedMetadata = reviewDocuments?.documents.find(
+    (item) => item.documentId === selectedDocumentId,
+  );
+  const showDocuments = Boolean(
+    documentsLoading ||
+      documentsError ||
+      (reviewDocuments?.documents.length ?? 0) > 0 ||
+      projection.awaitingApproval,
+  );
+  const workspaceVisible = showDocuments;
+  const requiredDocument = pendingDocument?.document;
+  const exactContentLoaded = Boolean(
+    requiredDocument &&
+      selectedMetadata &&
+      documentContent &&
+      sameIdentity(requiredDocument, selectedMetadata) &&
+      sameIdentity(requiredDocument, documentContent) &&
+      documentContent.documentId === selectedDocumentId,
+  );
+  const canApprove = Boolean(
+    !submitting &&
+      (reviewDocuments === undefined ||
+        (!documentsLoading &&
+          !documentsError &&
+          pendingMatches &&
+          (!pendingDocument?.documentRequired ||
+            (exactContentLoaded &&
+              reviewedDocumentId === requiredDocument?.documentId)))),
+  );
+  const approvalIsCurrent = Boolean(
+    projection.awaitingApproval &&
+      approvalIsWaiting(
+        projection,
+        projection.awaitingApproval.stageId,
+        projection.awaitingApproval.actionId,
+      ),
+  );
   const doneOutcome = {
     running: { status: "Pending", label: "Flow in progress" },
     succeeded: { status: "Succeeded", label: "Flow complete" },
@@ -290,6 +586,224 @@ export function RunDetails({
             <p>{needsUser.reason}</p>
           </div>
           <ThreadLink threadId={projection.run.threadId} />
+        </div>
+      )}
+      {workspaceVisible && (
+        <div
+          className={`${styles.reviewWorkspace} ${
+            !approvalIsCurrent ? styles.reviewWorkspaceSingle : ""
+          }`}
+        >
+          {approvalIsCurrent && awaitingAction && (
+            <article
+              className={`${styles.actionCard} ${styles.approvalCard} ${styles.reviewApproval}`}
+            >
+              <p className={styles.eyebrow}>REVIEW REQUIRED</p>
+              <h3>{awaitingAction.action.name}</h3>
+              <p>
+                {projection.awaitingApproval?.question ??
+                  prompt ??
+                  "Review the current work before continuing."}
+              </p>
+              {staleApprovalMessage && (
+                <p className={styles.staleNotice} role="status">
+                  {staleApprovalMessage}
+                </p>
+              )}
+              <label htmlFor="approval-comment">
+                Comment <span>(optional)</span>
+              </label>
+              <textarea
+                id="approval-comment"
+                rows={3}
+                value={comment}
+                onChange={(event) => setComment(event.target.value)}
+                placeholder="Add a note for the next turn"
+              />
+              {reviewDocuments !== undefined && documentsLoading && (
+                <p className={styles.cardSummary} role="status">
+                  Checking the current approval and document…
+                </p>
+              )}
+              {pendingMatches &&
+                pendingDocument?.documentRequired &&
+                !exactContentLoaded &&
+                !documentsLoading &&
+                !documentsError && (
+                  <p className={styles.cardSummary} role="status">
+                    {pendingDocument.unavailableReason === "rejected"
+                      ? "The required review document was rejected and is unavailable."
+                      : pendingDocument.unavailableReason === "missing"
+                        ? "The required review document is missing. Request changes or refresh the document list."
+                        : selectedDocumentId !== requiredDocument?.documentId
+                          ? "Select and review the current proposal before approving."
+                          : documentError
+                            ? "The current proposal could not be loaded. Retry before approving."
+                            : "Load the current proposal before approving."}
+                  </p>
+                )}
+              {!pendingMatches &&
+                reviewDocuments !== undefined &&
+                !documentsLoading &&
+                !documentsError && (
+                  <p className={styles.cardSummary} role="status">
+                    Approval details are refreshing. Retry the document list before approving.
+                  </p>
+                )}
+              <button
+                type="button"
+                className={styles.primaryButton}
+                disabled={!canApprove}
+                onClick={() => onApproval("approve")}
+              >
+                {submitting ? "Sending…" : "Approve"}
+              </button>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                disabled={submitting}
+                onClick={() => onApproval("changes_requested")}
+              >
+                Request changes
+              </button>
+            </article>
+          )}
+          {showDocuments && (
+            <section
+              className={styles.documentsPanel}
+              aria-labelledby="documents-heading"
+              aria-busy={documentsLoading || documentLoading}
+            >
+              <div className={styles.documentsHeader}>
+                <div>
+                  <p className={styles.eyebrow}>RUN DOCUMENTS</p>
+                  <h2 id="documents-heading">Documents</h2>
+                </div>
+                {documentsError && (
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={onRetryDocuments}
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+              {documentsLoading && (
+                <p className={styles.loading} role="status">
+                  Loading review documents…
+                </p>
+              )}
+              {documentsError && (
+                <p className={styles.error} role="alert">
+                  Could not load review documents: {documentsError}
+                </p>
+              )}
+              {!documentsLoading &&
+                !documentsError &&
+                reviewDocuments?.documents.length === 0 && (
+                  <p className={styles.cardSummary}>
+                    {pendingDocument?.documentRequired
+                      ? pendingDocument.unavailableReason === "rejected"
+                        ? "The required document was rejected and is unavailable."
+                        : "No current review document is available. You can request changes or retry."
+                      : "No review documents have been captured for this run."}
+                  </p>
+                )}
+              {!!reviewDocuments?.documents.length && (
+                <div
+                  className={styles.documentChoices}
+                  role="group"
+                  aria-label="Captured review documents"
+                >
+                  {reviewDocuments.documents.map((item) => (
+                    <button
+                      key={item.documentId}
+                      type="button"
+                      className={`${styles.documentChoice} ${selectedDocumentId === item.documentId ? styles.documentChoiceSelected : ""}`}
+                      aria-pressed={selectedDocumentId === item.documentId}
+                      onClick={() => onSelectDocument(item.documentId)}
+                    >
+                      <strong>{item.title}</strong>
+                      <span>{item.stageId} · revision {item.revision}</span>
+                      {pendingDocument?.document?.documentId ===
+                        item.documentId && (
+                        <span className={styles.currentRevision}>Current approval</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {selectedMetadata && !documentsError && (
+                <article
+                  className={styles.documentContent}
+                  id="review-document-content"
+                  aria-labelledby="review-document-title"
+                  aria-busy={documentLoading}
+                >
+                  <div className={styles.documentTitle}>
+                    <h3 id="review-document-title">{selectedMetadata.title}</h3>
+                    <p>{selectedMetadata.stageId} · revision {selectedMetadata.revision}</p>
+                    {pendingDocument?.document?.documentId === selectedMetadata.documentId ? (
+                      <span className={styles.currentRevision}>Current approval</span>
+                    ) : pendingDocument?.documentRequired ? (
+                      <span className={styles.oldRevision}>Older revision · not the pending proposal</span>
+                    ) : null}
+                  </div>
+                  {documentLoading && (
+                    <p className={styles.loading} role="status">
+                      Loading document…
+                    </p>
+                  )}
+                  {documentError && (
+                    <div>
+                      <p className={styles.error} role="alert">
+                        Could not load document: {documentError}
+                      </p>
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={onRetryDocument}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                  {documentContent && !documentLoading && !documentError && (
+                    <div
+                      className={styles.markdown}
+                      role="region"
+                      aria-label="Document content"
+                      tabIndex={0}
+                    >
+                      {documentContent.markdown.trim() ? (
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm]}
+                          skipHtml
+                          urlTransform={safeMarkdownUrl}
+                          components={{
+                            a: ({ href, children }) =>
+                              href ? (
+                                <a href={href}>{children}</a>
+                              ) : (
+                                <span>{children}</span>
+                              ),
+                            img: ({ alt }) => (
+                              <span className={styles.omittedImage}>
+                                [Image omitted{alt ? `: ${alt}` : ""}]
+                              </span>
+                            ),
+                          }}
+                        >
+                          {documentContent.markdown}
+                        </ReactMarkdown>
+                      ) : <p>This document is empty.</p>}
+                    </div>
+                  )}
+                </article>
+              )}
+            </section>
+          )}
         </div>
       )}
       <div className={styles.pipeline} aria-label="Run pipeline">
@@ -349,51 +863,6 @@ export function RunDetails({
                   />
                 ))
               )}
-              {projection.run.status === "running" &&
-                projection.awaitingApproval?.stageId === stage.stage.id &&
-                approvalIsWaiting(
-                  projection,
-                  stage.stage.id,
-                  projection.awaitingApproval.actionId,
-                ) && (
-                  <article
-                    className={`${styles.actionCard} ${styles.approvalCard}`}
-                  >
-                    <p className={styles.eyebrow}>REVIEW REQUIRED</p>
-                    <h3>{awaitingAction?.action.name ?? "Approval"}</h3>
-                    <p>
-                      {projection.awaitingApproval.question ??
-                        prompt ??
-                        "Review the current work before continuing."}
-                    </p>
-                    <label htmlFor="approval-comment">
-                      Comment <span>(optional)</span>
-                    </label>
-                    <textarea
-                      id="approval-comment"
-                      rows={3}
-                      value={comment}
-                      onChange={(event) => setComment(event.target.value)}
-                      placeholder="Add a note for the next turn"
-                    />
-                    <button
-                      type="button"
-                      className={styles.primaryButton}
-                      disabled={submitting}
-                      onClick={() => onApproval("approve")}
-                    >
-                      {submitting ? "Sending…" : "Approve"}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.secondaryButton}
-                      disabled={submitting}
-                      onClick={() => onApproval("changes_requested")}
-                    >
-                      Request changes
-                    </button>
-                  </article>
-                )}
             </section>
           );
         })}
@@ -741,6 +1210,61 @@ function ThreadLink({ threadId }: { threadId: string | null }) {
   ) : (
     <span className={styles.threadFallback}>Thread not attached yet</span>
   );
+}
+
+function identityOf(document: ReviewDocumentIdentity): ReviewDocumentIdentity {
+  return {
+    runId: document.runId,
+    stageId: document.stageId,
+    actionId: document.actionId,
+    documentId: document.documentId,
+    revision: document.revision,
+  };
+}
+
+function readableError(reason: unknown, fallback: string) {
+  if (!(reason instanceof Error) || !reason.message) return fallback;
+  try {
+    const parsed: unknown = JSON.parse(reason.message);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "error" in parsed &&
+      typeof parsed.error === "string"
+    )
+      return parsed.error;
+  } catch {}
+  return reason.message;
+}
+
+function sameIdentity(
+  left: ReviewDocumentIdentity,
+  right: ReviewDocumentIdentity,
+) {
+  return (
+    left.runId === right.runId &&
+    left.stageId === right.stageId &&
+    left.actionId === right.actionId &&
+    left.documentId === right.documentId &&
+    left.revision === right.revision
+  );
+}
+
+function safeMarkdownUrl(url: string) {
+  const value = url.trim();
+  const decoded = value.replace(/%([0-9a-f]{2})/gi, (_match, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+  const compact = [...decoded]
+    .filter((character) => {
+      const code = character.charCodeAt(0);
+      return code > 0x20 && code !== 0x7f;
+    })
+    .join("");
+  const scheme = /^[a-z][a-z\d+.-]*:/i.exec(compact)?.[0];
+  if (scheme && !/^(https?:|mailto:)$/i.test(scheme))
+    return "";
+  return value;
 }
 
 function formatDuration(milliseconds: number) {

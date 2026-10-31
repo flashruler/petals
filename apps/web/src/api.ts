@@ -1,16 +1,15 @@
 import {
   approvalRequestSchema,
   approvalResponseSchema,
-  createIssueRequestSchema,
   createIssueResponseSchema,
   getRunResponseSchema,
+  modelsResponseSchema,
   projectsResponseSchema,
   reviewDocumentResponseSchema,
   reviewDocumentsResponseSchema,
   runsResponseSchema,
   stopResponseSchema,
   type ApprovalRequest,
-  type CreateIssueRequest,
 } from "@petals/contracts";
 
 async function request<T>(
@@ -20,7 +19,12 @@ async function request<T>(
 ): Promise<T> {
   const response = await fetch(path, {
     ...init,
-    headers: { ...(init?.body ? { "content-type": "application/json" } : {}), ...init?.headers },
+    headers: {
+      ...(init?.body && !(init.body instanceof FormData)
+        ? { "content-type": "application/json" }
+        : {}),
+      ...init?.headers,
+    },
   });
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
@@ -31,6 +35,7 @@ async function request<T>(
 
 export const api = {
   projects: () => request("/api/projects", projectsResponseSchema),
+  models: () => request("/api/models", modelsResponseSchema),
   runs: () => request("/api/runs", runsResponseSchema),
   run: (id: string) =>
     request(`/api/runs/${encodeURIComponent(id)}`, getRunResponseSchema),
@@ -44,11 +49,11 @@ export const api = {
       `/api/runs/${encodeURIComponent(runId)}/review-documents/${encodeURIComponent(documentId)}`,
       reviewDocumentResponseSchema,
     ),
-  createIssue: (body: CreateIssueRequest) =>
+  createIssue: (body: FormData) =>
     request(
       "/api/issues",
       createIssueResponseSchema,
-      { method: "POST", body: JSON.stringify(createIssueRequestSchema.parse(body)) },
+      { method: "POST", body },
     ),
   approve: (runId: string, actionId: string, body: ApprovalRequest) =>
     request(

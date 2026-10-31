@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   actionSchema,
+  attachmentSchema,
   approvalActionSchema,
   approvalRequestSchema,
   createIssueRequestSchema,
   issueSchema,
+  modelSelectionSchema,
+  modelsResponseSchema,
   parsePetalsBlock,
   parsePetalsReply,
   petalsTurnResultSchema,
@@ -162,6 +165,46 @@ const eventFixtures: RunEvent[] = [
 ];
 
 describe("contracts", () => {
+  it("accepts optional issue launch settings and model listings", () => {
+    expect(issueSchema.parse(issue)).toEqual(issue);
+    const modelSelection = {
+      instanceId: "claude-main",
+      model: "claude-opus-5-5",
+    };
+    const attachment = {
+      type: "image" as const,
+      id: "attachment-1",
+      name: "diagram.png",
+      mimeType: "image/png",
+      sizeBytes: 1024,
+    };
+    expect(modelSelectionSchema.parse(modelSelection)).toEqual(modelSelection);
+    expect(attachmentSchema.parse(attachment)).toEqual(attachment);
+    expect(
+      issueSchema.parse({
+        ...issue,
+        modelSelection,
+        attachments: [attachment],
+      }),
+    ).toEqual({
+      ...issue,
+      modelSelection,
+      attachments: [attachment],
+    });
+    expect(
+      modelsResponseSchema.parse({
+        providers: [
+          {
+            instanceId: "claude-main",
+            name: "Claude Main",
+            kind: "claude",
+            models: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }],
+          },
+        ],
+      }).providers,
+    ).toHaveLength(1);
+  });
+
   it.each([
     [agentTurnActionSchema, pipeline.stages[0]?.actions[0]],
     [

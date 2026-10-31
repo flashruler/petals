@@ -1,6 +1,7 @@
 import type { PipelineDefinition } from "@petals/contracts";
 
 const flowConfig = {
+  launchModel: "claude-opus-5-5",
   shipModel: "gpt-6.1-sol",
   shipModelOptions: [{ id: "reasoningEffort", value: "medium" }],
   returnModel: "claude-opus-5-5",

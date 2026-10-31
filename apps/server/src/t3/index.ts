@@ -1,5 +1,7 @@
 import {
   projectSchema,
+  type Attachment,
+  type ModelsResponse,
   type Project,
   type TaskProgress,
 } from "@petals/contracts";
@@ -8,7 +10,6 @@ import {
   type AgentRuntime,
   type DeliveryReceipt,
   type DeliveryReconciliation,
-  type ModelSelection,
   type ThreadLookup,
 } from "@petals/engine";
 import { execFile as execFileCallback } from "node:child_process";
@@ -52,6 +53,15 @@ type ThreadRead = {
 };
 
 class T3ShapeError extends Error {}
+
+export class T3ClientError extends Error {
+  readonly status = 400;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "T3ClientError";
+  }
+}
 
 export type T3RuntimeOptions = {
   /** Test hooks; production defaults read the local T3 runtime file and issue a 1 day mcp-client session. */
@@ -336,6 +346,12 @@ function pageContinuation(
 export async function createT3Runtime(options: T3RuntimeOptions = {}): Promise<
   AgentRuntime & {
     listProjects(): Promise<Project[]>;
+    listModels(): Promise<ModelsResponse["providers"]>;
+    uploadAttachment(input: {
+      name: string;
+      mimeType: string;
+      bytes: Uint8Array;
+    }): Promise<Attachment>;
     archiveThread(threadId: string): Promise<void>;
   }
 > {
@@ -675,28 +691,14 @@ export async function createT3Runtime(options: T3RuntimeOptions = {}): Promise<
     }
   };
 
-  const modelForLaunch = async (project: Json): Promise<ModelSelection> => {
-    const configured = record(project.defaultModelSelection);
-    const configuredInstance = textValue(configured.instanceId);
-    const configuredModel = textValue(configured.model);
-    if (configuredInstance && configuredModel)
-      return { instanceId: configuredInstance, model: configuredModel };
-    const capabilities = record(
-      await callTool("orchestrator_capabilities", {}),
-    );
-    const providers = requireArray(capabilities.providers, "provider array");
-    for (const candidate of providers.map(record)) {
-      const instanceId = textValue(candidate.providerInstanceId);
-      const models = Array.isArray(candidate.models) ? candidate.models : [];
-      const first = record(models[0]);
-      const model = textValue(first.id);
-      if (instanceId && model) return { instanceId, model };
-    }
-    throw new Error("T3 has no selectable default model for a new thread.");
-  };
-
   const runtime: AgentRuntime & {
     listProjects(): Promise<Project[]>;
+    listModels(): Promise<ModelsResponse["providers"]>;
+    uploadAttachment(input: {
+      name: string;
+      mimeType: string;
+      bytes: Uint8Array;
+    }): Promise<Attachment>;
     archiveThread(threadId: string): Promise<void>;
   } = {
     async listProjects() {
@@ -712,7 +714,113 @@ export async function createT3Runtime(options: T3RuntimeOptions = {}): Promise<
       );
     },
 
-    async launchRun({ projectId, branch, prompt, deliveryKey }) {
+    async listModels() {
+      const capabilities = requireRecord(
+        await callTool("orchestrator_capabilities", {}),
+        "orchestrator capabilities",
+      );
+      return requireArray(capabilities.providers, "provider array")
+        .map(record)
+        .filter(
+          (provider) =>
+            Array.isArray(provider.constraints) &&
+            provider.constraints.length === 0 &&
+            Array.isArray(provider.models) &&
+            provider.models.length > 0,
+        )
+        .map((provider) => ({
+          instanceId: requireString(
+            provider.providerInstanceId,
+            "provider instance id",
+          ),
+          name:
+            textValue(provider.displayName) ||
+            requireString(provider.driverKind, "provider kind"),
+          kind: requireString(provider.driverKind, "provider kind"),
+          models: (provider.models as Json[]).map((model) => {
+            const row = record(model);
+            const id = requireString(row.id, "model id");
+            const label = textValue(row.label);
+            return { id, ...(label ? { label } : {}) };
+          }),
+        }));
+    },
+
+    async uploadAttachment({ name, mimeType, bytes }) {
+      const type = /^(image\/(gif|jpeg|png|webp))$/i.test(mimeType)
+        ? "image"
+        : "file";
+      const maxBytes = type === "image" ? 10 * 1024 * 1024 : 50 * 1024 * 1024;
+      if (bytes.byteLength > maxBytes)
+        throw new T3ClientError(
+          type === "image"
+            ? "Images must be 10 MB or smaller."
+            : "Files must be 50 MB or smaller.",
+        );
+      if (bytes.byteLength === 0)
+        throw new T3ClientError("Attachments must not be empty.");
+
+      const prepared = requireRecord(
+        await callTool("t3_attachment_prepare_upload", {
+          upload: { type, name, mimeType, sizeBytes: bytes.byteLength },
+        }),
+        "attachment upload preparation",
+      );
+      const attachmentId = requireString(
+        prepared.attachmentId,
+        "attachment id",
+      );
+      const relativeUrl = requireString(
+        prepared.relativeUrl,
+        "attachment upload URL",
+      );
+      let uploadUrl: URL;
+      try {
+        uploadUrl = new URL(relativeUrl, origin);
+      } catch {
+        throw new Error("T3 returned an invalid attachment upload URL.");
+      }
+      if (
+        uploadUrl.origin !== origin ||
+        uploadUrl.username ||
+        uploadUrl.password ||
+        uploadUrl.hash
+      )
+        throw new Error("T3 returned an unsafe attachment upload URL.");
+
+      // T3's tool documents this signed same-origin URL as upload authorization; keep the MCP bearer off the byte POST.
+      let response: Response;
+      try {
+        response = await fetcher(uploadUrl, {
+          method: "POST",
+          headers: { "Content-Type": mimeType },
+          body: Buffer.from(bytes),
+          redirect: "error",
+        });
+      } catch {
+        throw new Error("Could not upload the attachment to T3.");
+      }
+      if (!response.ok)
+        throw new Error(
+          `T3 attachment upload failed with HTTP ${response.status}.`,
+        );
+      return {
+        type,
+        id: attachmentId,
+        name,
+        mimeType,
+        sizeBytes: bytes.byteLength,
+      };
+    },
+
+    async launchRun({
+      projectId,
+      branch,
+      prompt,
+      deliveryKey,
+      modelSelection,
+      attachments,
+    }) {
       const projects = await listProjectPages();
       const project = projects.find((candidate) => candidate.id === projectId);
       const workspaceRoot = textValue(project?.workspaceRoot);
@@ -742,7 +850,8 @@ export async function createT3Runtime(options: T3RuntimeOptions = {}): Promise<
           projectId,
           title: branch,
           message: `${prompt}\n\n${deliveryMarker(deliveryKey)}`,
-          modelSelection: await modelForLaunch(project),
+          modelSelection,
+          ...(attachments?.length ? { attachments } : {}),
           workspaceStrategy: {
             type: "worktree",
             baseRef,

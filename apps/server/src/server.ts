@@ -4,7 +4,7 @@ import type { Server as HttpServer } from "node:http";
 import { serve } from "@hono/node-server";
 import { createEngine, type AgentRuntime } from "@petals/engine";
 import { flowPipeline } from "@petals/engine/pipelines/flow";
-import type { Project } from "@petals/contracts";
+import type { Attachment, ModelsResponse, Project } from "@petals/contracts";
 import { createApp } from "./app.js";
 import { createManualIssueSource } from "./issue-source.js";
 import { defaultDatabasePath, openStore } from "./db/store.js";
@@ -14,6 +14,12 @@ import type { FakeRuntimeOptions } from "./runtime/fake.js";
 
 type RuntimeWithProjects = AgentRuntime & {
   listProjects(): Promise<Project[]>;
+  listModels(): Promise<ModelsResponse["providers"]>;
+  uploadAttachment(input: {
+    name: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  }): Promise<Attachment>;
 };
 
 export type ServerOptions = {
@@ -23,6 +29,7 @@ export type ServerOptions = {
   fakeBadTurn?: boolean;
   fakeBeforeWait?: FakeRuntimeOptions["beforeWait"];
   fakeBeforeListProjects?: FakeRuntimeOptions["beforeListProjects"];
+  fakeOnLaunch?: FakeRuntimeOptions["onLaunch"];
   runtime?: RuntimeWithProjects;
 };
 
@@ -60,6 +67,7 @@ export async function createServer(options: ServerOptions = {}) {
                       : undefined
                 : undefined),
             beforeListProjects: options.fakeBeforeListProjects,
+            onLaunch: options.fakeOnLaunch,
           })
         : await createT3Runtime({ authMode: t3AuthMode }));
     const activeEngine = createEngine({

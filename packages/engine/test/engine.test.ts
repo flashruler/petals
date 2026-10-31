@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
+  Attachment,
   Issue,
   PipelineDefinition,
   RunEvent,
@@ -33,7 +34,10 @@ const pipeline: PipelineDefinition = {
   id: "flow",
   version: "1",
   name: "Test flow",
-  config: {},
+  config: {
+    launchModel: "claude-opus-5-5",
+    instancePicker: "/picker",
+  },
   stages: [
     { id: "source", name: "Source", actions: [] },
     {
@@ -136,6 +140,8 @@ class FakeRuntime implements AgentRuntime {
     branch: string;
     prompt: string;
     deliveryKey: string;
+    modelSelection?: ModelSelection;
+    attachments?: Attachment[];
   }> = [];
   readonly sends: Array<{
     threadId: string;
@@ -188,6 +194,8 @@ class FakeRuntime implements AgentRuntime {
     branch: string;
     prompt: string;
     deliveryKey: string;
+    modelSelection: ModelSelection;
+    attachments?: Attachment[];
   }) {
     this.launches.push(input);
     await this.launchBarrier;
@@ -396,6 +404,129 @@ describe("engine", () => {
     expect(deliveryMarker("run-1:study:turn-1")).toBe(
       "<!-- petals-delivery:run-1%3Astudy%3Aturn-1 -->",
     );
+  });
+
+  it("starts the orchestrator thread on Claude when no model is chosen", async () => {
+    const runtime = new FakeRuntime();
+    runtime.pickInstance = async (kind, pickerPath) => {
+      runtime.picked.push({ kind, pickerPath });
+      return kind === "claude" ? "fake-claude-instance" : "fake-codex-instance";
+    };
+    runtime.waits.push(done());
+    const definition: PipelineDefinition = {
+      ...pipeline,
+      stages: [
+        {
+          id: "study",
+          name: "Study",
+          actions: [
+            {
+              id: "study",
+              name: "Study",
+              type: "agent-turn",
+              prompt: "Study {{issue.title}}",
+            },
+          ],
+        },
+      ],
+    };
+    const { store, engine } = engineFor(runtime, new MemoryStore(), definition);
+    const run = await engine.startRun(issue);
+    await waitUntil(() => terminal(store, run.id));
+
+    expect(runtime.launches[0]?.modelSelection).toEqual({
+      instanceId: "fake-claude-instance",
+      model: "claude-opus-5-5",
+    });
+    expect(runtime.picked).toContainEqual({
+      kind: "claude",
+      pickerPath: "/picker",
+    });
+  });
+
+  it("passes an explicit model and attachments to launch without picking an instance", async () => {
+    const runtime = new FakeRuntime();
+    runtime.waits.push(done());
+    const definition: PipelineDefinition = {
+      ...pipeline,
+      stages: [
+        {
+          id: "study",
+          name: "Study",
+          actions: [
+            {
+              id: "study",
+              name: "Study",
+              type: "agent-turn",
+              prompt: "Study {{issue.title}}",
+            },
+          ],
+        },
+      ],
+    };
+    const selection = { instanceId: "codex-main", model: "gpt-6.1-sol" };
+    const attachments: Attachment[] = [
+      {
+        type: "image",
+        id: "attachment-1",
+        name: "diagram.png",
+        mimeType: "image/png",
+        sizeBytes: 123,
+      },
+    ];
+    const { store, engine } = engineFor(runtime, new MemoryStore(), definition);
+    const run = await engine.startRun({
+      ...issue,
+      modelSelection: selection,
+      attachments,
+    });
+    await waitUntil(() => terminal(store, run.id));
+
+    expect(runtime.launches[0]?.modelSelection).toEqual(selection);
+    expect(runtime.launches[0]?.attachments).toEqual(attachments);
+    expect(runtime.picked).toEqual([]);
+  });
+
+  it("resumes a stored legacy pipeline without a launch model on Claude Opus", async () => {
+    const runtime = new FakeRuntime();
+    runtime.pickInstance = async (kind, pickerPath) => {
+      runtime.picked.push({ kind, pickerPath });
+      return "legacy-claude-instance";
+    };
+    runtime.reconciliations.push({ status: "not_found" });
+    runtime.waits.push(done());
+    const legacyPipeline: PipelineDefinition = {
+      ...pipeline,
+      config: { instancePicker: "/legacy-picker" },
+      stages: pipeline.stages.slice(0, 2),
+    };
+    const store = new MemoryStore();
+    const runId = "run-legacy-pipeline";
+    await seed(store, runId, [
+      created("feat/petals-legacy-pipeline", legacyPipeline),
+      startStage("source"),
+      { type: "stage.succeeded", stageId: "source" },
+      startStage("study"),
+      startAction("study", "study", "legacy-study-delivery"),
+    ]);
+    const engine = createEngine({
+      runtime,
+      store,
+      clock: new TestClock(),
+      pipelines: [pipeline],
+    });
+
+    await engine.resumeAll();
+    await waitUntil(() => terminal(store, runId));
+
+    expect(runtime.launches[0]?.modelSelection).toEqual({
+      instanceId: "legacy-claude-instance",
+      model: "claude-opus-5-5",
+    });
+    expect(runtime.picked).toContainEqual({
+      kind: "claude",
+      pickerPath: "/legacy-picker",
+    });
   });
 
   it("uses the step 5.4 orchestrator prompt and configured ship reasoning effort", () => {

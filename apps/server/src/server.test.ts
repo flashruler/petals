@@ -26,7 +26,7 @@ afterEach(async () => {
 async function setup(
   options: Pick<
     FakeRuntimeOptions,
-    "badTurn" | "beforeWait" | "beforeListProjects"
+    "badTurn" | "beforeWait" | "beforeListProjects" | "onLaunch"
   > = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), "petals-server-"));
@@ -39,6 +39,7 @@ async function setup(
     fakeBadTurn: options.badTurn,
     fakeBeforeWait: options.beforeWait,
     fakeBeforeListProjects: options.beforeListProjects,
+    fakeOnLaunch: options.onLaunch,
   });
   contexts.push(context);
   return { ...context, dbPath };
@@ -117,6 +118,173 @@ function eventSeqs(chunk: Uint8Array) {
 }
 
 describe("server API and runtime wiring", () => {
+  it("lists models, stores uploaded PNG metadata, launches with it, and keeps JSON creation", async () => {
+    const launches: Parameters<
+      NonNullable<FakeRuntimeOptions["onLaunch"]>
+    >[0][] = [];
+    const context = await setup({ onLaunch: (input) => launches.push(input) });
+    const models = await context.app.request("/api/models");
+    expect(models.status).toBe(200);
+    expect(await models.json()).toMatchObject({
+      providers: [
+        {
+          instanceId: "fake-codex-instance",
+          models: [{ id: "gpt-6.1-sol" }],
+        },
+        { instanceId: "fake-claude-instance", models: [{ id: "claude-opus-5-5" }] },
+      ],
+    });
+
+    const form = new FormData();
+    form.set("title", "Inspect this image");
+    form.set("body", "Use the attached screenshot.");
+    form.set("projectId", "fake-project");
+    form.set(
+      "modelSelection",
+      JSON.stringify({ instanceId: "fake-codex-instance", model: "gpt-6.1-sol" }),
+    );
+    form.append(
+      "attachments",
+      new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }),
+      "diagram.png",
+    );
+    const created = await context.app.request("/api/issues", {
+      method: "POST",
+      body: form,
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as {
+      issue: { id: string; attachments: unknown[] };
+      run: { id: string };
+    };
+    expect(createdBody.issue.attachments).toEqual([
+      {
+        type: "image",
+        id: "fake-attachment-1",
+        name: "diagram.png",
+        mimeType: "image/png",
+        sizeBytes: 4,
+      },
+    ]);
+    await waitForRun(context.app, createdBody.run.id, (events) =>
+      events.some((event) => event.type === "action.started"),
+    );
+    expect(launches[0]).toMatchObject({
+      modelSelection: {
+        instanceId: "fake-codex-instance",
+        model: "gpt-6.1-sol",
+      },
+      attachments: createdBody.issue.attachments,
+    });
+
+    const json = await context.app.request("/api/issues", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "Legacy JSON",
+        body: "Still works.",
+        projectId: "fake-project",
+      }),
+    });
+    expect(json.status).toBe(201);
+  });
+
+  it("rejects nine multipart files and model selections the model list does not contain", async () => {
+    const context = await setup();
+    const tooMany = new FormData();
+    tooMany.set("title", "Too many");
+    tooMany.set("body", "");
+    tooMany.set("projectId", "fake-project");
+    for (let index = 0; index < 9; index++)
+      tooMany.append("attachments", new Blob(["x"]), `file-${index}.txt`);
+    expect(
+      (
+        await context.app.request("/api/issues", {
+          method: "POST",
+          body: tooMany,
+        })
+      ).status,
+    ).toBe(400);
+
+    const unknown = new FormData();
+    unknown.set("title", "Unknown model");
+    unknown.set("body", "");
+    unknown.set("projectId", "fake-project");
+    unknown.set(
+      "modelSelection",
+      JSON.stringify({ instanceId: "fake-codex-instance", model: "not-listed" }),
+    );
+    const unknownResponse = await context.app.request("/api/issues", {
+      method: "POST",
+      body: unknown,
+    });
+    expect(unknownResponse.status).toBe(400);
+    expect(await unknownResponse.json()).toEqual({ error: "Model not available." });
+    const invalidSelection = new FormData();
+    invalidSelection.set("title", "Malformed model");
+    invalidSelection.set("body", "");
+    invalidSelection.set("projectId", "fake-project");
+    invalidSelection.set(
+      "modelSelection",
+      JSON.stringify({
+        instanceId: "fake-codex-instance",
+        model: "gpt-6.1-sol",
+        extra: true,
+      }),
+    );
+    expect(
+      (
+        await context.app.request("/api/issues", {
+          method: "POST",
+          body: invalidSelection,
+        })
+      ).status,
+    ).toBe(400);
+    const runs = await context.app.request("/api/runs");
+    expect(((await runs.json()) as { runs: unknown[] }).runs).toHaveLength(0);
+  });
+
+  it("does not create a run when an attachment upload fails and maps model-list failures to 502", async () => {
+    const context = await setup();
+    context.runtime.uploadAttachment = async () => {
+      throw new Error("upload unavailable");
+    };
+    const form = new FormData();
+    form.set("title", "Upload failure");
+    form.set("body", "");
+    form.set("projectId", "fake-project");
+    form.append(
+      "attachments",
+      new Blob(["content"], { type: "text/plain" }),
+      "note.txt",
+    );
+    const response = await context.app.request("/api/issues", {
+      method: "POST",
+      body: form,
+    });
+    expect(response.status).toBe(502);
+    const runs = await context.app.request("/api/runs");
+    expect(((await runs.json()) as { runs: unknown[] }).runs).toHaveLength(0);
+
+    context.runtime.uploadAttachment = async () => {
+      const error = new Error("Images must be 10 MB or smaller.");
+      error.name = "T3ClientError";
+      throw error;
+    };
+    const sizeRejected = await context.app.request("/api/issues", {
+      method: "POST",
+      body: form,
+    });
+    expect(sizeRejected.status).toBe(400);
+
+    context.runtime.listModels = async () => {
+      throw new Error("offline");
+    };
+    const models = await context.app.request("/api/models");
+    expect(models.status).toBe(502);
+    expect(await models.json()).toEqual({ error: "Could not load models." });
+  });
+
   it("serves run-scoped review document metadata and content and requires the current revision for approval", async () => {
     const context = await setup();
     const waitForTurn = context.runtime.waitForTurn.bind(context.runtime);
@@ -675,7 +843,7 @@ describe("server API and runtime wiring", () => {
     expect(calls.activeChildren).toBeGreaterThanOrEqual(3);
     expect(calls.configureModel).toBe(2);
     expect(calls["pickInstance:codex"]).toBe(1);
-    expect(calls["pickInstance:claude"]).toBe(1);
+    expect(calls["pickInstance:claude"]).toBe(2);
     expect(calls.readShipProgress).toBeGreaterThanOrEqual(2);
     await reader.cancel();
 
@@ -810,6 +978,10 @@ describe("server API and runtime wiring", () => {
       branch: "feat/petals-recovery",
       prompt: "initial prompt",
       deliveryKey: "launch-recovery",
+      modelSelection: {
+        instanceId: "fake-claude-instance",
+        model: "claude-opus-5-5",
+      },
     });
     const sent = await first.runtime.send(
       launched.threadId,

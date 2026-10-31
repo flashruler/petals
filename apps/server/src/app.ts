@@ -1,11 +1,16 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
+  attachmentSchema,
   approvalRequestSchema,
   createIssueRequestSchema,
+  modelSelectionSchema,
   reviewDocumentResponseSchema,
   reviewDocumentsResponseSchema,
   type Project,
+  type Attachment,
+  type ModelsResponse,
   type RunEvent,
 } from "@petals/contracts";
 import {
@@ -17,7 +22,15 @@ import {
 import type { IssueSource } from "./issue-source.js";
 import type { EventStoreHandle } from "./db/store.js";
 
-type RuntimeWithProjects = { listProjects(): Promise<Project[]> };
+type RuntimeWithProjects = {
+  listProjects(): Promise<Project[]>;
+  listModels(): Promise<ModelsResponse["providers"]>;
+  uploadAttachment(input: {
+    name: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  }): Promise<Attachment>;
+};
 
 export class ApiError extends Error {
   constructor(
@@ -86,6 +99,17 @@ export function createApp({
     } catch {
       ensureActive(c, requestTokens);
       return c.json({ error: "Could not load local projects." }, 502);
+    }
+  });
+
+  app.get("/api/models", async (c) => {
+    try {
+      const providers = await runtime.listModels();
+      ensureActive(c, requestTokens);
+      return c.json({ providers });
+    } catch {
+      ensureActive(c, requestTokens);
+      return c.json({ error: "Could not load models." }, 502);
     }
   });
 
@@ -173,22 +197,121 @@ export function createApp({
     );
   });
 
-  app.post("/api/issues", async (c) => {
-    const parsed = await parseBody(
-      c.req.raw,
-      createIssueRequestSchema.strict(),
-    );
-    ensureActive(c, requestTokens);
-    const projects = await runtime.listProjects().catch(() => []);
-    ensureActive(c, requestTokens);
-    if (!projects.some((item) => item.id === parsed.projectId))
-      return c.json({ error: "Project not found." }, 400);
-    const issue = await issueSource.create(parsed);
-    ensureActive(c, requestTokens);
-    const run = await engine.startRun(issue);
-    ensureActive(c, requestTokens);
-    return c.json({ issue, run }, 201);
-  });
+  app.post(
+    "/api/issues",
+    bodyLimit({
+      maxSize: 100 * 1024 * 1024,
+      onError: (c) => c.json({ error: "Request body is too large." }, 413),
+    }),
+    async (c) => {
+      const contentType = c.req.header("content-type") ?? "";
+      let parsed: ReturnType<typeof createIssueRequestSchema.parse>;
+      let attachments: Attachment[] = [];
+      let files: File[] = [];
+      if (contentType.toLowerCase().startsWith("multipart/form-data")) {
+        const form = await parseFormData(c.req.raw);
+        const fields: Record<string, string> = {};
+        for (const [key, value] of form.entries()) {
+          if (key === "attachments") {
+            if (typeof value === "string")
+              throw new ApiError(400, "Invalid request body.");
+            files.push(value);
+          } else {
+            if (!["title", "body", "projectId", "modelSelection"].includes(key))
+              throw new ApiError(400, "Invalid request body.");
+            if (typeof value !== "string" || key in fields)
+              throw new ApiError(400, "Invalid request body.");
+            fields[key] = value;
+          }
+        }
+        if (files.length > 8) throw new ApiError(400, "Too many attachments.");
+        if (fields.modelSelection !== undefined) {
+          let selection: unknown;
+          try {
+            selection = JSON.parse(fields.modelSelection);
+          } catch {
+            throw new ApiError(400, "Invalid request body.");
+          }
+          const parsedSelection = modelSelectionSchema
+            .strict()
+            .safeParse(selection);
+          if (!parsedSelection.success)
+            throw new ApiError(400, "Invalid request body.");
+          const requestValues: Record<string, unknown> = { ...fields };
+          requestValues.modelSelection = parsedSelection.data;
+          const validated = createIssueRequestSchema
+            .strict()
+            .safeParse(requestValues);
+          if (!validated.success)
+            throw new ApiError(400, "Invalid request body.");
+          parsed = validated.data;
+        } else {
+          const validated = createIssueRequestSchema.strict().safeParse(fields);
+          if (!validated.success)
+            throw new ApiError(400, "Invalid request body.");
+          parsed = validated.data;
+        }
+        if (parsed.modelSelection) {
+          let providers: ModelsResponse["providers"];
+          try {
+            providers = await runtime.listModels();
+          } catch {
+            ensureActive(c, requestTokens);
+            return c.json({ error: "Could not load models." }, 502);
+          }
+          ensureActive(c, requestTokens);
+          if (!modelIsListed(parsed.modelSelection, providers))
+            throw new ApiError(400, "Model not available.");
+        }
+      } else {
+        parsed = await parseIssueBody(c.req.raw);
+        if (parsed.modelSelection) {
+          let providers: ModelsResponse["providers"];
+          try {
+            providers = await runtime.listModels();
+          } catch {
+            ensureActive(c, requestTokens);
+            return c.json({ error: "Could not load models." }, 502);
+          }
+          ensureActive(c, requestTokens);
+          if (!modelIsListed(parsed.modelSelection, providers))
+            throw new ApiError(400, "Model not available.");
+        }
+      }
+      ensureActive(c, requestTokens);
+      const projects = await runtime.listProjects().catch(() => []);
+      ensureActive(c, requestTokens);
+      if (!projects.some((item) => item.id === parsed.projectId))
+        return c.json({ error: "Project not found." }, 400);
+      try {
+        for (const file of files) {
+          attachments.push(
+            attachmentSchema.parse(
+              await runtime.uploadAttachment({
+                name: file.name,
+                mimeType: file.type || "application/octet-stream",
+                bytes: new Uint8Array(await file.arrayBuffer()),
+              }),
+            ),
+          );
+          ensureActive(c, requestTokens);
+        }
+      } catch (error) {
+        ensureActive(c, requestTokens);
+        if (isClientUploadError(error))
+          throw new ApiError(400, "Attachment is too large.");
+        throw new ApiError(502, "Could not upload attachments.");
+      }
+      const issue = await issueSource.create({
+        ...parsed,
+        ...(attachments.length ? { attachments } : {}),
+      });
+      ensureActive(c, requestTokens);
+      const run = await engine.startRun(issue);
+      ensureActive(c, requestTokens);
+      return c.json({ issue, run }, 201);
+    },
+  );
 
   app.post("/api/runs/:id/approvals/:actionId", async (c) => {
     const runId = c.req.param("id");
@@ -355,6 +478,58 @@ async function parseBody<T>(
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new ApiError(400, "Invalid request body.");
   return parsed.data;
+}
+
+async function parseFormData(request: Request): Promise<FormData> {
+  try {
+    return await request.formData();
+  } catch {
+    throw new ApiError(400, "Invalid multipart body.");
+  }
+}
+
+async function parseIssueBody(request: Request) {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    throw new ApiError(400, "Invalid JSON body.");
+  }
+  if (body && typeof body === "object" && "modelSelection" in body) {
+    const selection = modelSelectionSchema
+      .strict()
+      .safeParse(body.modelSelection);
+    if (!selection.success) throw new ApiError(400, "Invalid request body.");
+  }
+  const parsed = createIssueRequestSchema.strict().safeParse(body);
+  if (!parsed.success) throw new ApiError(400, "Invalid request body.");
+  return parsed.data;
+}
+
+function modelIsListed(
+  selection: { instanceId: string; model: string },
+  providers: ModelsResponse["providers"],
+) {
+  return providers.some(
+    (provider) =>
+      provider.instanceId === selection.instanceId &&
+      provider.models.some((model) => model.id === selection.model),
+  );
+}
+
+function isClientUploadError(error: unknown) {
+  if (!error || typeof error !== "object") return false;
+  const tagged = error as {
+    clientError?: unknown;
+    code?: unknown;
+    name?: unknown;
+  };
+  return (
+    tagged.name === "T3ClientError" ||
+    tagged.clientError === true ||
+    tagged.code === "ATTACHMENT_TOO_LARGE" ||
+    tagged.name === "AttachmentSizeError"
+  );
 }
 
 function ensureActive(

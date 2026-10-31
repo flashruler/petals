@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import styles from "./App.module.css";
+import edelweiss from "./edelweiss.svg";
 import { NewIssue } from "./NewIssue";
 import { RunView } from "./RunView";
 import { RunsList } from "./RunsList";
@@ -22,9 +23,9 @@ export function App() {
   return (
     <div className={styles.appShell}>
       <header className={styles.topbar}>
-        <a className={styles.brand} href="/" aria-label="Petals home">
-          <span className={styles.brandMark} aria-hidden="true">✿</span>
-          petals
+        <a className={styles.brand} href="/" aria-label="EDLW/Petals home">
+          <img className={styles.brandMark} src={edelweiss} alt="" />
+          EDLW/Petals
         </a>
         <nav aria-label="Main navigation">
           <a href="/">Runs</a>

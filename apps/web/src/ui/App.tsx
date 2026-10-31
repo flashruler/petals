@@ -7,6 +7,9 @@ import { RunsList } from "./RunsList";
 
 export function App() {
   const [path, setPath] = useState(window.location.pathname);
+  const [theme, setTheme] = useState(
+    () => document.documentElement.dataset.theme ?? "system",
+  );
 
   useEffect(() => {
     const update = () => setPath(window.location.pathname);
@@ -28,6 +31,30 @@ export function App() {
           EDLW/Petals
         </a>
         <nav aria-label="Main navigation">
+          <select
+            aria-label="Theme"
+            className={styles.ghostSelect}
+            value={theme}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              setTheme(value);
+              if (value === "system") {
+                delete document.documentElement.dataset.theme;
+                try {
+                  localStorage.removeItem("petals-theme");
+                } catch {}
+              } else {
+                document.documentElement.dataset.theme = value;
+                try {
+                  localStorage.setItem("petals-theme", value);
+                } catch {}
+              }
+            }}
+          >
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
           <a href="/">Runs</a>
           <a className={styles.newLink} href="/new">New issue</a>
         </nav>

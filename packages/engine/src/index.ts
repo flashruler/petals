@@ -5,6 +5,7 @@ import {
   reviewDocumentMaxBytes,
   runEventSchema,
   type Action,
+  type Attachment,
   type ApprovalAction,
   type Issue,
   type PipelineDefinition,
@@ -53,6 +54,8 @@ export interface AgentRuntime {
     branch: string;
     prompt: string;
     deliveryKey: string;
+    modelSelection: ModelSelection;
+    attachments?: Attachment[];
   }): Promise<{ threadId: string; receipt: DeliveryReceipt }>;
   /** Resolve the unique worktree branch and exact launch receipt. not_found requires an exhaustive search; incomplete results are ambiguous. */
   findThreadByBranch(projectId: string, branch: string): Promise<ThreadLookup>;
@@ -659,6 +662,10 @@ export function createEngine({
     stageId: string,
     actionId: string,
     deliveryKey: string,
+    launchModel: string,
+    instancePicker: string,
+    modelSelection: ModelSelection | undefined,
+    attachments: Attachment[] | undefined,
   ) => {
     const existing = await threadId(runId);
     if (existing) return existing;
@@ -678,10 +685,25 @@ export function createEngine({
       return found.threadId;
     }
     if (isStopping(runId)) throw new Error("Run stopped before launch");
+    const selection =
+      modelSelection ?? {
+        instanceId: await awaitLocal(() =>
+          runtime.pickInstance("claude", instancePicker),
+        ),
+        model: launchModel,
+      };
+    if (isStopping(runId)) throw new Error("Run stopped before launch");
     let launched: Awaited<ReturnType<AgentRuntime["launchRun"]>>;
     try {
       launched = await awaitLocal(() =>
-        runtime.launchRun({ projectId, branch, prompt, deliveryKey }),
+        runtime.launchRun({
+          projectId,
+          branch,
+          prompt,
+          deliveryKey,
+          modelSelection: selection,
+          ...(attachments?.length ? { attachments } : {}),
+        }),
       );
     } catch (error) {
       throw new DeliveryNeedsUserError(
@@ -823,7 +845,9 @@ export function createEngine({
           : key(runId, stageId, action.id, `turn-${attempt}`);
     }
 
-    const { run } = project(await events(runId))!;
+    const { run, pipeline } = project(await events(runId))!;
+    const launchModel = pipeline.config.launchModel;
+    const instancePicker = pipeline.config.instancePicker;
     const targetThread = await ensureThread(
       runId,
       issue.projectId,
@@ -832,6 +856,14 @@ export function createEngine({
       stageId,
       action.id,
       idempotencyKey,
+      typeof launchModel === "string" && launchModel.length > 0
+        ? launchModel
+        : "claude-opus-5-5",
+      typeof instancePicker === "string" && instancePicker.length > 0
+        ? instancePicker
+        : "~/.claude_work/skills/ship-plan/pick-account.sh",
+      issue.modelSelection,
+      issue.attachments,
     );
     if (isStopping(runId)) throw new Error("Run stopped");
     let receipt = receiptFor(await events(runId), idempotencyKey);

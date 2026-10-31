@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { reviewDocumentMaxBytes, type Project } from "@petals/contracts";
+import {
+  reviewDocumentMaxBytes,
+  type Attachment,
+  type ModelsResponse,
+  type Project,
+} from "@petals/contracts";
 import type {
   AgentRuntime,
   DeliveryReceipt,
@@ -18,10 +23,17 @@ export type FakeRuntimeOptions = {
   reviewDocuments?: boolean;
   beforeWait?(deliveryKey: string): void | Promise<void>;
   beforeListProjects?(): void | Promise<void>;
+  onLaunch?(input: Parameters<AgentRuntime["launchRun"]>[0]): void;
 };
 
 type FakeAgentRuntime = AgentRuntime & {
   listProjects(): Promise<Project[]>;
+  listModels(): Promise<ModelsResponse["providers"]>;
+  uploadAttachment(input: {
+    name: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  }): Promise<Attachment>;
   callCounts(): Record<string, number>;
 };
 
@@ -80,6 +92,7 @@ export function createFakeRuntime(
       );
     return petals("done", "Work is complete.");
   };
+  let attachmentNumber = 0;
   const receipt = (deliveryKey: string, threadId: string, prompt: string) => {
     const [saved] = db
       .select()
@@ -111,7 +124,35 @@ export function createFakeRuntime(
       await options.beforeListProjects?.();
       return projects;
     },
-    async launchRun({ projectId, branch, prompt, deliveryKey }) {
+    async listModels() {
+      return [
+        {
+          instanceId: "fake-codex-instance",
+          name: "Codex Main",
+          kind: "codex",
+          models: [{ id: "gpt-6.1-sol", label: "GPT-6.1 Sol" }],
+        },
+        {
+          instanceId: "fake-claude-instance",
+          name: "Claude Main",
+          kind: "claude",
+          models: [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }],
+        },
+      ];
+    },
+    async uploadAttachment({ name, mimeType, bytes }) {
+      attachmentNumber += 1;
+      return {
+        type: /^image\/(gif|jpeg|png|webp)$/i.test(mimeType) ? "image" : "file",
+        id: `fake-attachment-${attachmentNumber}`,
+        name,
+        mimeType,
+        sizeBytes: bytes.byteLength,
+      };
+    },
+    async launchRun(input) {
+      const { projectId, branch, prompt, deliveryKey } = input;
+      options.onLaunch?.(input);
       const [existing] = db
         .select()
         .from(fakeThreads)

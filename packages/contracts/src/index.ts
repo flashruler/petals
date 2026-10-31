@@ -20,6 +20,32 @@ export const modelOptionSchema = z.object({
   value: z.union([z.string(), z.boolean()]),
 });
 
+export const modelSelectionSchema = z.object({
+  instanceId: z.string().min(1),
+  model: z.string().min(1),
+});
+
+export const attachmentSchema = z.object({
+  type: z.enum(["image", "file"]),
+  id: z.string().min(1),
+  name: z.string().min(1),
+  mimeType: z.string().min(1),
+  sizeBytes: z.number().int().min(0),
+});
+
+export const modelsResponseSchema = z.object({
+  providers: z.array(
+    z.object({
+      instanceId: z.string().min(1),
+      name: z.string().min(1),
+      kind: z.string().min(1),
+      models: z.array(
+        z.object({ id: z.string().min(1), label: z.string().optional() }),
+      ),
+    }),
+  ),
+});
+
 export const shipRelayActionSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -59,6 +85,8 @@ export const issueSchema = z.object({
   body: z.string(),
   projectId: z.string().min(1),
   createdAt: z.iso.datetime(),
+  modelSelection: modelSelectionSchema.optional(),
+  attachments: z.array(attachmentSchema).max(8).optional(),
 });
 
 export const runStatusSchema = z.enum([
@@ -354,6 +382,7 @@ export const createIssueRequestSchema = z.object({
   title: z.string().trim().min(1),
   body: z.string(),
   projectId: z.string().min(1),
+  modelSelection: modelSelectionSchema.optional(),
 });
 
 export const createIssueResponseSchema = z.object({
@@ -421,6 +450,9 @@ export const stopResponseSchema = z.object({ run: runSchema });
 export type AgentTurnAction = z.infer<typeof agentTurnActionSchema>;
 export type ApprovalAction = z.infer<typeof approvalActionSchema>;
 export type ModelOption = z.infer<typeof modelOptionSchema>;
+export type ModelSelection = z.infer<typeof modelSelectionSchema>;
+export type Attachment = z.infer<typeof attachmentSchema>;
+export type ModelsResponse = z.infer<typeof modelsResponseSchema>;
 export type ShipRelayAction = z.infer<typeof shipRelayActionSchema>;
 export type Action = z.infer<typeof actionSchema>;
 export type Stage = z.infer<typeof stageSchema>;

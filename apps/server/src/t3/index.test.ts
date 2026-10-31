@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { parsePetalsBlock } from "@petals/contracts";
-import { createT3Runtime, parseShipProgress } from "../../src/t3/index.js";
+import {
+  createT3Runtime,
+  parseShipProgress,
+  T3ClientError,
+} from "../../src/t3/index.js";
 import {
   completedThreadRead,
   launchReceipt,
@@ -8,7 +12,7 @@ import {
   sendReceipt,
 } from "./fixtures.test-support.js";
 
-type Request = { method: string; params?: Record<string, unknown> };
+type McpRequest = { method: string; params?: Record<string, unknown> };
 type ToolResponse = {
   structuredContent?: unknown;
   isError?: boolean;
@@ -24,8 +28,8 @@ function fakeMcp(
     args: Record<string, unknown>,
   ) => ToolResponse | Promise<ToolResponse>,
 ) {
-  return async (_url: string | URL | Request, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body)) as Request & { id?: number };
+  return async (_url: string | URL | McpRequest, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as McpRequest & { id?: number };
     if (body.method === "notifications/initialized")
       return new Response(null, { status: 202 });
     const result =
@@ -115,8 +119,8 @@ describe("T3 adapter", () => {
     const responder = fakeMcp(async (name) => ({
       structuredContent: name === "t3_project_list" ? projectPage : {},
     }));
-    const fetcher = async (url: string | URL | Request, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body)) as Request;
+    const fetcher = async (url: string | URL | McpRequest, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as McpRequest;
       calls.push(new Headers(init?.headers).get("authorization") ?? "");
       methods.push(body.method);
       if (body.method === "tools/call" && rejectFirst) {
@@ -178,7 +182,7 @@ describe("T3 adapter", () => {
     let echoOAuthToken = false;
     let cliMinted = 0;
     const fetcher = async (
-      input: string | URL | Request,
+      input: string | URL | McpRequest,
       init?: RequestInit,
     ) => {
       const url = new URL(String(input));
@@ -192,7 +196,7 @@ describe("T3 adapter", () => {
           scope:
             "orchestration:read orchestration:operate settings:write source-control:write",
         });
-      const body = JSON.parse(String(init?.body)) as Request & {
+      const body = JSON.parse(String(init?.body)) as McpRequest & {
         params?: { name?: string; arguments?: Record<string, unknown> };
       };
       if (rejectMcp && body.method === "tools/call")
@@ -245,6 +249,7 @@ describe("T3 adapter", () => {
       branch: "feat/oauth",
       prompt: "Run",
       deliveryKey: "run:study:turn",
+      modelSelection: { instanceId: "claude", model: "claude-opus-5-5" },
     });
     expect(launchArguments[0]).toMatchObject({ runtimeMode: "full-access" });
     rejectMcp = true;
@@ -313,7 +318,7 @@ describe("T3 adapter", () => {
     await expect(runtime.listProjects()).rejects.toThrow("project id");
   });
 
-  it("launches a marked worktree thread using the recorded T3 launch shape", async () => {
+  it("launches with the explicit selection even when Codex is first in capabilities", async () => {
     let launchArgs: Record<string, unknown> | undefined;
     const runtime = await createT3Runtime({
       origin: "http://127.0.0.1:3773",
@@ -355,6 +360,7 @@ describe("T3 adapter", () => {
         branch: "feat/petals-1",
         prompt: "Implement issue",
         deliveryKey: "run-1:study:turn-1",
+        modelSelection: { instanceId: "claude", model: "claude-opus-5-5" },
       }),
     ).resolves.toEqual({
       threadId: launchReceipt.threadId,
@@ -366,7 +372,7 @@ describe("T3 adapter", () => {
       message: expect.stringContaining(
         "<!-- petals-delivery:run-1%3Astudy%3Aturn-1 -->",
       ),
-      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+      modelSelection: { instanceId: "claude", model: "claude-opus-5-5" },
       workspaceStrategy: {
         type: "worktree",
         baseRef: "main",
@@ -374,6 +380,182 @@ describe("T3 adapter", () => {
         startFromOrigin: false,
       },
     });
+  });
+
+  it("forwards attachments on the first thread launch", async () => {
+    let launchArgs: Record<string, unknown> | undefined;
+    const attachments = [
+      {
+        type: "image" as const,
+        id: "attachment-1",
+        name: "screen.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+      },
+    ];
+    const runtime = await createT3Runtime({
+      origin: "http://127.0.0.1:3773",
+      mintToken: async () => "memory-token",
+      fetcher: fakeMcp(async (name, args) => {
+        if (name === "t3_project_list")
+          return { structuredContent: projectPage };
+        if (name === "t3_thread_launch") {
+          launchArgs = args;
+          return { structuredContent: launchReceipt };
+        }
+        return { structuredContent: {} };
+      }),
+      execFile: async () => "main\n",
+    });
+
+    await runtime.launchRun({
+      projectId: projectPage.projects[0]!.id,
+      branch: "feat/attachments",
+      prompt: "Inspect the image",
+      deliveryKey: "run-attachments:study:turn",
+      modelSelection: { instanceId: "claude", model: "claude-opus-5-5" },
+      attachments,
+    });
+    expect(launchArgs).toMatchObject({ attachments });
+  });
+
+  it("lists only enabled providers that have selectable models", async () => {
+    const runtime = await createT3Runtime({
+      origin: "http://127.0.0.1:3773",
+      mintToken: async () => "memory-token",
+      fetcher: fakeMcp(async (name) =>
+        name === "orchestrator_capabilities"
+          ? {
+              structuredContent: {
+                providers: [
+                  {
+                    providerInstanceId: "disabled",
+                    displayName: "Disabled Claude",
+                    driverKind: "claude",
+                    constraints: ["Provider instance is disabled."],
+                    models: [{ id: "claude-opus-5-5" }],
+                  },
+                  {
+                    providerInstanceId: "empty",
+                    displayName: "Empty",
+                    driverKind: "codex",
+                    constraints: [],
+                    models: [],
+                  },
+                  {
+                    providerInstanceId: "codex-main",
+                    displayName: "Codex Main",
+                    driverKind: "codex",
+                    constraints: [],
+                    models: [{ id: "gpt-6.1-sol", label: "GPT 6.1 Sol" }],
+                  },
+                ],
+              },
+            }
+          : { structuredContent: {} },
+      ),
+    });
+
+    await expect(runtime.listModels()).resolves.toEqual([
+      {
+        instanceId: "codex-main",
+        name: "Codex Main",
+        kind: "codex",
+        models: [{ id: "gpt-6.1-sol", label: "GPT 6.1 Sol" }],
+      },
+    ]);
+  });
+
+  it("prepares and uploads exact attachment bytes without forwarding MCP auth", async () => {
+    const bytes = new Uint8Array([0, 1, 2, 255]);
+    let prepareArgs: Record<string, unknown> | undefined;
+    let uploadRequest: { url: string; init: RequestInit } | undefined;
+    const runtime = await createT3Runtime({
+      origin: "http://127.0.0.1:3773",
+      mintToken: async () => "secret-mcp-token",
+      fetcher: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/mcp") {
+          const mcpFetch = fakeMcp(async (name, args) => {
+            if (name === "t3_attachment_prepare_upload") {
+              prepareArgs = args;
+              return {
+                structuredContent: {
+                  attachmentId: "attachment-1",
+                  relativeUrl: "/api/attachments/upload/signed-token",
+                },
+              };
+            }
+            return { structuredContent: {} };
+          });
+          return mcpFetch(input, init);
+        }
+        uploadRequest = { url: String(input), init: init ?? {} };
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    await expect(
+      runtime.uploadAttachment({
+        name: "screen.png",
+        mimeType: "image/png",
+        bytes,
+      }),
+    ).resolves.toEqual({
+      type: "image",
+      id: "attachment-1",
+      name: "screen.png",
+      mimeType: "image/png",
+      sizeBytes: 4,
+    });
+    expect(prepareArgs).toEqual({
+      upload: {
+        type: "image",
+        name: "screen.png",
+        mimeType: "image/png",
+        sizeBytes: 4,
+      },
+    });
+    expect(uploadRequest?.url).toBe(
+      "http://127.0.0.1:3773/api/attachments/upload/signed-token",
+    );
+    expect(uploadRequest?.init.method).toBe("POST");
+    expect(new Headers(uploadRequest?.init.headers).get("content-type")).toBe(
+      "image/png",
+    );
+    expect(new Headers(uploadRequest?.init.headers).has("authorization")).toBe(
+      false,
+    );
+    expect(uploadRequest?.init.redirect).toBe("error");
+    expect(
+      new Uint8Array(
+        await new Response(uploadRequest?.init.body).arrayBuffer(),
+      ),
+    ).toEqual(bytes);
+  });
+
+  it.each([
+    { name: "large.png", mimeType: "image/png", size: 10 * 1024 * 1024 + 1 },
+    {
+      name: "large.pdf",
+      mimeType: "application/pdf",
+      size: 50 * 1024 * 1024 + 1,
+    },
+  ])("tags oversized $name as a client error", async ({ name, mimeType, size }) => {
+    let mcpCalls = 0;
+    const runtime = await createT3Runtime({
+      origin: "http://127.0.0.1:3773",
+      mintToken: async () => "memory-token",
+      fetcher: fakeMcp(async () => {
+        mcpCalls++;
+        return { structuredContent: {} };
+      }),
+    });
+
+    await expect(
+      runtime.uploadAttachment({ name, mimeType, bytes: new Uint8Array(size) }),
+    ).rejects.toBeInstanceOf(T3ClientError);
+    expect(mcpCalls).toBe(0);
   });
 
   it("redacts a token echoed by a failed T3 tool", async () => {
@@ -440,8 +622,8 @@ describe("T3 adapter", () => {
       isError: true,
       content: [{ type: "text", text: "old-token-1 was rejected" }],
     }));
-    const fetcher = async (url: string | URL | Request, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body)) as Request;
+    const fetcher = async (url: string | URL | McpRequest, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as McpRequest;
       if (body.method === "tools/call" && !rejectedFirst) {
         rejectedFirst = true;
         return new Response("unauthorized", { status: 401 });
@@ -1529,6 +1711,10 @@ describe("T3 adapter", () => {
           prompt:
             'Reply with exactly: ```petals {"status":"done","summary":"ok"} ```',
           deliveryKey,
+          modelSelection: {
+            instanceId: "claude",
+            model: "claude-opus-5-5",
+          },
         });
         threadId = launched.threadId;
         const result = await runtime.waitForTurn(

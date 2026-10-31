@@ -1,0 +1,320 @@
+import { Hono } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import {
+  approvalRequestSchema,
+  createIssueRequestSchema,
+  type Project,
+  type RunEvent,
+} from "@petals/contracts";
+import { createEngine, project } from "@petals/engine";
+import type { IssueSource } from "./issue-source.js";
+import type { EventStoreHandle } from "./db/store.js";
+
+type RuntimeWithProjects = { listProjects(): Promise<Project[]> };
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function createApp({
+  store,
+  engine,
+  runtime,
+  issueSource,
+}: {
+  store: EventStoreHandle;
+  engine: ReturnType<typeof createEngine>;
+  runtime: RuntimeWithProjects;
+  issueSource: IssueSource;
+}) {
+  const app = new Hono();
+  const streams = new Set<() => void>();
+  const requestTokens = new WeakMap<object, { cancelled: boolean }>();
+  const activeTokens = new Set<{ cancelled: boolean }>();
+  const inFlightHandlers = new Set<Promise<void>>();
+  let acceptingRequests = true;
+
+  app.use("*", async (c, next) => {
+    if (!acceptingRequests)
+      return c.json({ error: "Server is shutting down." }, 503);
+    const token = { cancelled: false };
+    requestTokens.set(c, token);
+    activeTokens.add(token);
+    const handler = next();
+    inFlightHandlers.add(handler);
+    try {
+      await handler;
+    } finally {
+      requestTokens.delete(c);
+      activeTokens.delete(token);
+      inFlightHandlers.delete(handler);
+    }
+  });
+
+  app.use("*", async (c, next) => {
+    const host = c.req.header("host");
+    if (host && !isLocalHost(host))
+      return c.json({ error: "Local requests only." }, 403);
+    const origin = c.req.header("origin");
+    if (origin && !isLocalOrigin(origin))
+      return c.json({ error: "Local requests only." }, 403);
+    if (
+      c.req.method !== "GET" &&
+      c.req.header("sec-fetch-site") === "cross-site"
+    )
+      return c.json({ error: "Cross-site requests are not allowed." }, 403);
+    await next();
+  });
+
+  app.get("/api/projects", async (c) => {
+    try {
+      const projects = await runtime.listProjects();
+      ensureActive(c, requestTokens);
+      return c.json({ projects });
+    } catch {
+      ensureActive(c, requestTokens);
+      return c.json({ error: "Could not load local projects." }, 502);
+    }
+  });
+
+  app.get("/api/runs", async (c) => {
+    const rows = await store.listRuns();
+    ensureActive(c, requestTokens);
+    const projects = await runtime.listProjects().catch(() => []);
+    ensureActive(c, requestTokens);
+    const projectNames = new Map(projects.map((item) => [item.id, item.name]));
+    return c.json({
+      runs: rows.map(({ run, issue }) => ({
+        run,
+        issueTitle: issue.title,
+        projectName: projectNames.get(issue.projectId) ?? issue.projectId,
+      })),
+    });
+  });
+
+  app.get("/api/runs/:id", async (c) => {
+    const entry = await store.getRun(c.req.param("id"));
+    ensureActive(c, requestTokens);
+    if (!entry) return c.json({ error: "Run not found." }, 404);
+    const projection = project(entry.events);
+    if (!projection) return c.json({ error: "Run not found." }, 404);
+    return c.json({
+      run: projection.run,
+      issue: projection.issue,
+      pipeline: projection.pipeline,
+      events: entry.events,
+    });
+  });
+
+  app.post("/api/issues", async (c) => {
+    const parsed = await parseBody(
+      c.req.raw,
+      createIssueRequestSchema.strict(),
+    );
+    ensureActive(c, requestTokens);
+    const projects = await runtime.listProjects().catch(() => []);
+    ensureActive(c, requestTokens);
+    if (!projects.some((item) => item.id === parsed.projectId))
+      return c.json({ error: "Project not found." }, 400);
+    const issue = await issueSource.create(parsed);
+    ensureActive(c, requestTokens);
+    const run = await engine.startRun(issue);
+    ensureActive(c, requestTokens);
+    return c.json({ issue, run }, 201);
+  });
+
+  app.post("/api/runs/:id/approvals/:actionId", async (c) => {
+    const runId = c.req.param("id");
+    const actionId = c.req.param("actionId");
+    const entry = await store.getRun(runId);
+    ensureActive(c, requestTokens);
+    if (!entry) return c.json({ error: "Run not found." }, 404);
+    const parsed = await parseBody(c.req.raw, approvalRequestSchema.strict());
+    ensureActive(c, requestTokens);
+    try {
+      await engine.approve(runId, actionId, parsed);
+    } catch {
+      ensureActive(c, requestTokens);
+      throw new ApiError(409, "Approval is not currently awaited.");
+    }
+    ensureActive(c, requestTokens);
+    const updated = await store.getRun(runId);
+    if (!updated) return c.json({ error: "Run not found." }, 404);
+    const projection = project(updated.events);
+    return c.json({ run: projection!.run });
+  });
+
+  app.post("/api/runs/:id/stop", async (c) => {
+    const runId = c.req.param("id");
+    if (!(await store.getRun(runId)))
+      return c.json({ error: "Run not found." }, 404);
+    ensureActive(c, requestTokens);
+    if (c.req.header("content-type"))
+      await parseBody(c.req.raw, emptyObjectSchema);
+    ensureActive(c, requestTokens);
+    await engine.stop(runId);
+    ensureActive(c, requestTokens);
+    const updated = await store.getRun(runId);
+    return c.json({ run: updated!.run });
+  });
+
+  app.get("/api/runs/:id/events", async (c) => {
+    const runId = c.req.param("id");
+    if (!(await store.getRun(runId)))
+      return c.json({ error: "Run not found." }, 404);
+    ensureActive(c, requestTokens);
+    const rawLastId = c.req.header("last-event-id") ?? "0";
+    const parsedLastId = /^\d+$/.test(rawLastId) ? Number(rawLastId) : 0;
+    const startSeq = Number.isSafeInteger(parsedLastId) ? parsedLastId : 0;
+    const encoder = new TextEncoder();
+    let cancelStream = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        let lastSeq = startSeq;
+        let replayFinished = false;
+        let stopped = false;
+        let pending: RunEvent[] = [];
+        let unsubscribe = () => {};
+        const cleanup = () => {
+          if (stopped) return;
+          stopped = true;
+          unsubscribe();
+          streams.delete(cleanup);
+          c.req.raw.signal.removeEventListener("abort", cleanup);
+          try {
+            controller.close();
+          } catch {
+            /* Response reader already closed. */
+          }
+        };
+        cancelStream = cleanup;
+        const emit = (event: RunEvent) => {
+          if (stopped || event.seq <= lastSeq) return;
+          lastSeq = event.seq;
+          controller.enqueue(
+            encoder.encode(
+              `id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`,
+            ),
+          );
+        };
+        unsubscribe = engine.subscribe(runId, (event) => {
+          if (replayFinished) emit(event);
+          else pending.push(event);
+        });
+        streams.add(cleanup);
+        c.req.raw.signal.addEventListener("abort", cleanup, { once: true });
+        void (async () => {
+          try {
+            const replay = await store.list(runId);
+            if (lastSeq > (replay.at(-1)?.seq ?? 0)) lastSeq = 0;
+            for (const event of replay) emit(event);
+            replayFinished = true;
+            pending.sort((left, right) => left.seq - right.seq);
+            for (const event of pending) emit(event);
+            pending = [];
+          } catch {
+            cleanup();
+            if (!stopped) controller.error(new Error("Event stream failed."));
+          }
+        })();
+      },
+      cancel() {
+        cancelStream();
+      },
+    });
+    return new Response(body, {
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      },
+    });
+  });
+
+  app.onError((error, c) => {
+    if (error instanceof ApiError)
+      return c.json(
+        { error: error.message },
+        error.status as ContentfulStatusCode,
+      );
+    if (error instanceof SyntaxError)
+      return c.json({ error: "Invalid JSON body." }, 400);
+    return c.json({ error: "Request failed." }, 500);
+  });
+  app.notFound((c) => c.json({ error: "Not found." }, 404));
+
+  return {
+    app,
+    stopAcceptingRequests() {
+      acceptingRequests = false;
+      for (const token of activeTokens) token.cancelled = true;
+    },
+    async waitForRequests(timeoutMs = 1_000) {
+      if (inFlightHandlers.size === 0) return true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const drained = Promise.allSettled(inFlightHandlers).then(() => true);
+      const timedOut = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+      });
+      try {
+        return await Promise.race([drained, timedOut]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+    closeStreams() {
+      for (const close of streams) close();
+    },
+  };
+}
+
+const emptyObjectSchema = createIssueRequestSchema.pick({}).strict();
+
+async function parseBody<T>(
+  request: Request,
+  schema: {
+    safeParse(value: unknown): { success: true; data: T } | { success: false };
+  },
+): Promise<T> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    throw new ApiError(400, "Invalid JSON body.");
+  }
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw new ApiError(400, "Invalid request body.");
+  return parsed.data;
+}
+
+function ensureActive(
+  context: object,
+  tokens: WeakMap<object, { cancelled: boolean }>,
+) {
+  if (tokens.get(context)?.cancelled)
+    throw new ApiError(503, "Request cancelled during server shutdown.");
+}
+
+function isLocalHost(value: string) {
+  try {
+    return ["localhost", "127.0.0.1", "::1"].includes(
+      new URL(`http://${value}`).hostname.replace(/^\[|\]$/g, ""),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isLocalOrigin(value: string) {
+  try {
+    return isLocalHost(new URL(value).host);
+  } catch {
+    return false;
+  }
+}

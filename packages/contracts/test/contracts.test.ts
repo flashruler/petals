@@ -1,0 +1,249 @@
+import { describe, expect, it } from "vitest";
+import {
+  actionSchema,
+  approvalActionSchema,
+  approvalRequestSchema,
+  createIssueRequestSchema,
+  issueSchema,
+  parsePetalsBlock,
+  petalsTurnResultSchema,
+  pipelineDefinitionSchema,
+  runEventSchema,
+  runSchema,
+  shipRelayActionSchema,
+  stageSchema,
+  agentTurnActionSchema,
+  type RunEvent,
+  type PipelineDefinition,
+} from "../src/index.js";
+
+const issue = {
+  id: "issue-1",
+  source: "manual",
+  title: "Add slugify",
+  body: "Please add a slugify helper.",
+  projectId: "project-1",
+  createdAt: "2026-10-30T16:00:00.000Z",
+} as const;
+
+const pipeline: PipelineDefinition = {
+  id: "flow",
+  version: "1",
+  name: "Flow",
+  config: { shipModel: "claude-sonnet", nested: { enabled: true } },
+  stages: [
+    {
+      id: "study",
+      name: "Study",
+      actions: [
+        {
+          id: "study-turn",
+          name: "Study issue",
+          type: "agent-turn",
+          prompt: "Study {{issue.title}}\n{{issue.body}}\n{{run.comment}}",
+        },
+      ],
+    },
+  ],
+};
+
+const stamp = { runId: "run-1", seq: 1, at: "2026-10-30T16:00:00.000Z" };
+
+const eventFixtures: RunEvent[] = [
+  {
+    ...stamp,
+    type: "run.created",
+    issue,
+    pipeline,
+    worktreeBranch: "feat/petals-run-1",
+  },
+  { ...stamp, type: "thread.attached", threadId: "thread-1" },
+  { ...stamp, type: "stage.started", stageId: "study" },
+  { ...stamp, type: "stage.succeeded", stageId: "study" },
+  {
+    ...stamp,
+    type: "action.started",
+    stageId: "study",
+    actionId: "study-turn",
+    idempotencyKey: "run-1:study:study-turn:1",
+  },
+  {
+    ...stamp,
+    type: "action.succeeded",
+    stageId: "study",
+    actionId: "study-turn",
+    summary: "Studied",
+  },
+  {
+    ...stamp,
+    type: "action.failed",
+    stageId: "study",
+    actionId: "study-turn",
+    reason: "Failed",
+  },
+  {
+    ...stamp,
+    type: "action.needs_input",
+    stageId: "spec",
+    actionId: "spec-turn",
+    summary: "Need a decision",
+    question: "Which option?",
+  },
+  {
+    ...stamp,
+    type: "action.needs_user_in_t3",
+    stageId: "study",
+    actionId: "study-turn",
+    reason: "T3 has a pending request",
+  },
+  {
+    ...stamp,
+    type: "approval.approved",
+    stageId: "spec",
+    actionId: "outline",
+    comment: "Looks good",
+  },
+  {
+    ...stamp,
+    type: "approval.changes_requested",
+    stageId: "spec",
+    actionId: "outline",
+    comment: "Keep it small",
+  },
+  {
+    ...stamp,
+    type: "ship.task_progress",
+    stageId: "ship",
+    actionId: "ship",
+    tasks: [
+      { task: 1, pass: 1, status: "pending" },
+      { task: 2, pass: 2, status: "in progress" },
+      { task: 3, pass: 3, status: "accepted" },
+      { task: 4, pass: 1, status: "exhausted" },
+      { task: 5, pass: 1, status: "skipped" },
+    ],
+  },
+  {
+    ...stamp,
+    type: "ship.model_changed",
+    stageId: "ship",
+    actionId: "ship",
+    phase: "ship",
+    instanceId: "codex",
+    model: "gpt-6.1-sol",
+    modelOptions: [
+      { id: "reasoningEffort", value: "medium" },
+      { id: "parallelTools", value: true },
+    ],
+  },
+  { ...stamp, type: "run.succeeded" },
+  { ...stamp, type: "run.failed", reason: "Missing petals block" },
+  { ...stamp, type: "run.stopped" },
+];
+
+describe("contracts", () => {
+  it.each([
+    [agentTurnActionSchema, pipeline.stages[0]?.actions[0]],
+    [
+      approvalActionSchema,
+      {
+        id: "approval",
+        name: "Approve outline",
+        type: "approval",
+        sendOnApprove: "approved",
+        sendOnChanges: "revise",
+      },
+    ],
+    [
+      shipRelayActionSchema,
+      {
+        id: "ship",
+        name: "Ship",
+        type: "ship-relay",
+        prompt: "Ship the change",
+        shipModel: "ship",
+        shipModelOptions: [{ id: "reasoningEffort", value: "medium" }],
+        returnModel: "original",
+        instancePicker: "~/.claude_work/skills/ship-plan/pick-account.sh",
+      },
+    ],
+  ])("round-trips action variant %s", (schema, action) => {
+    const parsed = schema.parse(JSON.parse(JSON.stringify(action)));
+    expect(parsed).toEqual(action);
+    expect(actionSchema.parse(parsed)).toEqual(action);
+  });
+
+  it("round-trips every run event variant", () => {
+    for (const event of eventFixtures) {
+      expect(runEventSchema.parse(JSON.parse(JSON.stringify(event)))).toEqual(
+        event,
+      );
+    }
+  });
+
+  it("round-trips pipeline, stage, issue, run, and API request schemas", () => {
+    const run = {
+      id: "run-1",
+      issueId: issue.id,
+      pipelineId: pipeline.id,
+      pipelineVersion: pipeline.version,
+      threadId: null,
+      worktreeBranch: "feat/petals-run-1",
+      status: "running",
+      currentStageId: "study",
+      createdAt: issue.createdAt,
+    } as const;
+    for (const [schema, value] of [
+      [pipelineDefinitionSchema, pipeline],
+      [stageSchema, pipeline.stages[0]],
+      [issueSchema, issue],
+      [runSchema, run],
+      [
+        createIssueRequestSchema,
+        { title: "Add slugify", body: "Details", projectId: "project-1" },
+      ],
+      [approvalRequestSchema, { decision: "approve", comment: "Looks good" }],
+      [
+        petalsTurnResultSchema,
+        {
+          status: "needs_input",
+          summary: "Need a decision",
+          question: "Which option?",
+        },
+      ],
+    ] as const) {
+      const parsed = schema.parse(JSON.parse(JSON.stringify(value)));
+      expect(parsed).toEqual(value);
+    }
+  });
+
+  it("takes the last valid fenced petals block", () => {
+    expect(
+      parsePetalsBlock(
+        'Earlier: ```petals\n{"status":"failed","summary":"old"}\n```\nFinal: ```petals\n{"status":"done","summary":"finished"}\n```',
+      ),
+    ).toEqual({
+      status: "done",
+      summary: "finished",
+    });
+  });
+
+  it("parses a one-line petals block", () => {
+    expect(
+      parsePetalsBlock('```petals {"status":"done","summary":"ok"} ```'),
+    ).toEqual({
+      status: "done",
+      summary: "ok",
+    });
+  });
+
+  it("returns null for a missing or invalid last petals block", () => {
+    expect(parsePetalsBlock("No result here")).toBeNull();
+    expect(parsePetalsBlock('```petals\n{"status":"done",}\n```')).toBeNull();
+    expect(
+      parsePetalsBlock(
+        '```petals\n{"status":"done","summary":"ok"}\n```\n```petals\nnot JSON\n```',
+      ),
+    ).toBeNull();
+  });
+});

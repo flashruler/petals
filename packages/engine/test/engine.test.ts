@@ -17,6 +17,7 @@ import {
   type ModelSelection,
   type ThreadIdleState,
   type ThreadLookup,
+  worktreeBranch,
 } from "../src/index.js";
 import { project } from "../src/project.js";
 import { flowPipeline } from "../src/pipelines/flow.js";
@@ -2283,5 +2284,14 @@ describe("engine", () => {
     expect(() => engine.subscribe(run.id, () => undefined)).toThrow(
       "shut down",
     );
+  });
+});
+
+describe("worktreeBranch", () => {
+  it("slugs the issue title and keeps the run id suffix", () => {
+    expect(worktreeBranch("Add dark mode: theme picker!", "a8388492-xyz")).toBe(
+      "feat/add-dark-mode-theme-picker-a8388492",
+    );
+    expect(worktreeBranch("日本語", "8b449f8c-xyz")).toBe("feat/8b449f8c");
   });
 });

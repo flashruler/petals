@@ -52,13 +52,19 @@ export interface AgentRuntime {
   launchRun(input: {
     projectId: string;
     branch: string;
+    /** Human-readable thread title; defaults to the branch. */
+    title?: string;
     prompt: string;
     deliveryKey: string;
     modelSelection: ModelSelection;
     attachments?: Attachment[];
   }): Promise<{ threadId: string; receipt: DeliveryReceipt }>;
-  /** Resolve the unique worktree branch and exact launch receipt. not_found requires an exhaustive search; incomplete results are ambiguous. */
-  findThreadByBranch(projectId: string, branch: string): Promise<ThreadLookup>;
+  /** Resolve the unique worktree branch and exact launch receipt. not_found requires an exhaustive search; incomplete results are ambiguous. title is the launch title, if any. */
+  findThreadByBranch(
+    projectId: string,
+    branch: string,
+    title?: string,
+  ): Promise<ThreadLookup>;
   /** Prepend deliveryMarker(text, deliveryKey) and return T3's runId/messageId receipt. */
   send(
     threadId: string,
@@ -658,6 +664,7 @@ export function createEngine({
     runId: string,
     projectId: string,
     branch: string,
+    title: string,
     prompt: string,
     stageId: string,
     actionId: string,
@@ -670,7 +677,7 @@ export function createEngine({
     const existing = await threadId(runId);
     if (existing) return existing;
     const found = await awaitLocal(() =>
-      runtime.findThreadByBranch(projectId, branch),
+      runtime.findThreadByBranch(projectId, branch, title),
     );
     if (found.status === "ambiguous")
       throw new DeliveryNeedsUserError(found.reason);
@@ -699,6 +706,7 @@ export function createEngine({
         runtime.launchRun({
           projectId,
           branch,
+          title,
           prompt,
           deliveryKey,
           modelSelection: selection,
@@ -852,6 +860,7 @@ export function createEngine({
       runId,
       issue.projectId,
       branch,
+      issue.title,
       prompt,
       stageId,
       action.id,
@@ -1406,6 +1415,7 @@ export function createEngine({
           runtime.findThreadByBranch(
             afterActive.issue.projectId,
             afterActive.run.worktreeBranch,
+            afterActive.issue.title,
           ),
         );
       } catch (error) {
@@ -1729,7 +1739,7 @@ export function createEngine({
         definitions.get("flow") ?? definitions.values().next().value;
       if (!pipeline) throw new Error("No pipeline configured");
       const runId = clock.id();
-      const branch = `feat/petals-${runId.slice(0, 8)}`;
+      const branch = worktreeBranch(issue.title, runId);
       await append(runId, {
         type: "run.created",
         issue,
@@ -1951,6 +1961,17 @@ function render(template: string, issue: Issue, comment: string) {
     .replaceAll("{{issue.title}}", neutralizeData(issue.title))
     .replaceAll("{{issue.body}}", neutralizeData(issue.body))
     .replaceAll("{{run.comment}}", neutralizeData(comment));
+}
+
+/** feat/<issue-title-slug>-<run id prefix>; the id suffix keeps branches unique. */
+export function worktreeBranch(title: string, runId: string) {
+  const slug = title
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 48)
+    .replace(/^-+|-+$/g, "");
+  return `feat/${slug ? `${slug}-` : ""}${runId.slice(0, 8)}`;
 }
 
 function neutralizeData(value: string) {

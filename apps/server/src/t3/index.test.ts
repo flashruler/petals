@@ -358,6 +358,7 @@ describe("T3 adapter", () => {
       runtime.launchRun({
         projectId: projectPage.projects[0]!.id,
         branch: "feat/petals-1",
+        title: "Implement issue",
         prompt: "Implement issue",
         deliveryKey: "run-1:study:turn-1",
         modelSelection: { instanceId: "claude", model: "claude-opus-5-5" },
@@ -368,7 +369,7 @@ describe("T3 adapter", () => {
     });
     expect(launchArgs).toMatchObject({
       projectId: projectPage.projects[0]!.id,
-      title: "feat/petals-1",
+      title: "Implement issue",
       message: expect.stringContaining(
         "<!-- petals-delivery:run-1%3Astudy%3Aturn-1 -->",
       ),

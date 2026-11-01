@@ -825,6 +825,7 @@ export async function createT3Runtime(options: T3RuntimeOptions = {}): Promise<
     async launchRun({
       projectId,
       branch,
+      title,
       prompt,
       deliveryKey,
       modelSelection,
@@ -857,7 +858,7 @@ export async function createT3Runtime(options: T3RuntimeOptions = {}): Promise<
       const result = record(
         await callTool("t3_thread_launch", {
           projectId,
-          title: branch,
+          title: title ?? branch,
           message: `${prompt}\n\n${deliveryMarker(deliveryKey)}`,
           modelSelection,
           ...(attachments?.length ? { attachments } : {}),
@@ -881,7 +882,11 @@ export async function createT3Runtime(options: T3RuntimeOptions = {}): Promise<
       };
     },
 
-    async findThreadByBranch(projectId, branch): Promise<ThreadLookup> {
+    async findThreadByBranch(
+      projectId,
+      branch,
+      title,
+    ): Promise<ThreadLookup> {
       const matches: Json[] = [];
       let cursor: number | undefined;
       const seenCursors = new Set<number>();
@@ -921,7 +926,10 @@ export async function createT3Runtime(options: T3RuntimeOptions = {}): Promise<
           threadIds.add(threadId);
         }
         matches.push(
-          ...pageThreads.filter((thread) => thread.title === branch),
+          // Older runs were launched with the branch as their title.
+          ...pageThreads.filter(
+            (thread) => thread.title === branch || thread.title === title,
+          ),
         );
         const continuation = pageContinuation(page);
         if (continuation.status === "incomplete")

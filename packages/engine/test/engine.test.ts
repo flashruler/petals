@@ -9,6 +9,7 @@ import type {
 import {
   createEngine,
   deliveryMarker,
+  GrantPassesError,
   type AgentRuntime,
   type Clock,
   type DeliveryReceipt,
@@ -124,12 +125,17 @@ class MemoryStore implements EventStore {
   async incompleteRuns() {
     this.assertOpen();
     return [...this.rows.entries()]
-      .filter(
-        ([, rows]) =>
-          !rows.some((event) =>
-            ["run.succeeded", "run.failed", "run.stopped"].includes(event.type),
-          ),
-      )
+      .filter(([, rows]) => {
+        const lifecycle = [...rows].reverse().find((event) =>
+          [
+            "run.succeeded",
+            "run.failed",
+            "run.stopped",
+            "ship.passes_granted",
+          ].includes(event.type),
+        );
+        return !lifecycle || lifecycle.type === "ship.passes_granted";
+      })
       .map(([runId, events]) => ({ runId, events: [...events] }));
   }
 }
@@ -332,11 +338,9 @@ const waitUntil = async (
   throw new Error(message);
 };
 const terminal = (store: MemoryStore, runId: string) =>
-  store.rows
-    .get(runId)
-    ?.some((event) =>
-      ["run.succeeded", "run.failed", "run.stopped"].includes(event.type),
-    ) ?? false;
+  ["succeeded", "failed", "stopped"].includes(
+    project(runEvents(store, runId))?.run.status ?? "",
+  );
 const engineFor = (
   runtime = new FakeRuntime(),
   store = new MemoryStore(),
@@ -386,6 +390,30 @@ const startAction = (
   actionId: string,
   idempotencyKey = `${actionId}:attempt-1`,
 ) => ({ type: "action.started", stageId, actionId, idempotencyKey }) as const;
+const shipOnlyPipeline: PipelineDefinition = {
+  ...pipeline,
+  stages: [pipeline.stages[3]!],
+};
+const seedSucceededShip = async (
+  store: MemoryStore,
+  runId: string,
+  tasks: TaskProgress[],
+) =>
+  seed(store, runId, [
+    created("feat/petals-grant", shipOnlyPipeline),
+    { type: "thread.attached", threadId: "thread-1" },
+    startStage("ship"),
+    startAction("ship", "ship", `${runId}:ship:ship:ship`),
+    { type: "ship.task_progress", stageId: "ship", actionId: "ship", tasks },
+    {
+      type: "action.succeeded",
+      stageId: "ship",
+      actionId: "ship",
+      summary: "Ship relay completed.",
+    },
+    { type: "stage.succeeded", stageId: "ship" },
+    { type: "run.succeeded" },
+  ]);
 const receiptEvent = (
   stageId: string,
   actionId: string,
@@ -620,7 +648,7 @@ describe("engine", () => {
       done(),
     );
     runtime.children = [0, 0];
-    runtime.progress = [{ task: 1, pass: 1, status: "accepted" }];
+    runtime.progress = [{ task: 1, pass: 1, budget: 3, status: "accepted" }];
     const { store, engine } = engineFor(runtime);
     const run = await engine.startRun(issue);
     await waitUntil(() => started(store, run.id, "outline"));
@@ -671,6 +699,21 @@ describe("engine", () => {
         options: [{ id: "effort", value: "medium" }],
       },
     ]);
+    expect(runtime.sends.at(-1)?.idempotencyKey).toBe(
+      "run-1:ship:ship:send-ship-prompt",
+    );
+    expect(
+      runEvents(store, run.id)
+        .filter((event) => event.type === "action.started")
+        .map((event) => event.idempotencyKey),
+    ).toEqual(
+      expect.arrayContaining([
+        "run-1:ship:ship:ship",
+        "run-1:ship:ship:configure-ship",
+        "run-1:ship:ship:send-ship-prompt",
+        "run-1:ship:ship:configure-return",
+      ]),
+    );
     expect(
       runEvents(store, run.id).some(
         (event) => event.type === "ship.task_progress",
@@ -693,6 +736,234 @@ describe("engine", () => {
         ?.stages.find((stage) => stage.stage.id === "ship")
         ?.actions.find((action) => action.action.id === "ship")?.status,
     ).toBe("succeeded");
+  });
+
+  it("grants exhausted task passes and reopens a new ship round", async () => {
+    const runtime = new FakeRuntime();
+    const configure = deferred();
+    runtime.configureBarrier = async (selection) => {
+      if (selection.model === "ship-model") await configure.promise;
+    };
+    runtime.waits.push(done());
+    runtime.progress = [
+      { task: 9, pass: 4, budget: 5, status: "accepted" },
+    ];
+    const store = new MemoryStore();
+    await seedSucceededShip(store, "run-grant", [
+      { task: 9, pass: 3, budget: 3, status: "exhausted" },
+    ]);
+    const { engine } = engineFor(runtime, store, shipOnlyPipeline);
+
+    await engine.grantPasses("run-grant", 9, 2);
+    await waitUntil(() => runtime.models.length === 1);
+    const events = runEvents(store, "run-grant");
+    expect(events.find((event) => event.type === "ship.passes_granted")).toMatchObject({
+      task: 9,
+      passes: 2,
+      budget: 5,
+    });
+    const reopened = project(events)!;
+    expect(reopened.run.status).toBe("running");
+    expect(reopened.run.currentStageId).toBe("ship");
+    expect(reopened.stages[0]?.status).toBe("in_progress");
+    expect(reopened.stages[0]?.actions[0]?.status).toBe("in_progress");
+    configure.resolve();
+    await waitUntil(() => terminal(store, "run-grant"));
+
+    const resume = runtime.sends[0]!;
+    expect(resume.text).toBe(
+      'Continue the $three-pass-orchestrator run for the plan above. The user granted Task 9 2 more implementation passes, so its budget is now 5. Update its progress line to "pass P of 5", resume Task 9 with its same implementer and reviewer, run any dependent tasks that were skipped because of it, then redo the runtime verification, holistic, security, and final reviews for the changed work.',
+    );
+    expect(resume.idempotencyKey).toBe(
+      "run-grant:ship:ship:send-ship-prompt:round-1",
+    );
+    expect(
+      runEvents(store, "run-grant")
+        .filter((event) => event.type === "action.started")
+        .map((event) => event.idempotencyKey),
+    ).toEqual(
+      expect.arrayContaining([
+        "run-grant:ship:ship:ship:round-1",
+        "run-grant:ship:ship:configure-ship:round-1",
+        "run-grant:ship:ship:send-ship-prompt:round-1",
+        "run-grant:ship:ship:configure-return:round-1",
+      ]),
+    );
+    expect(runtime.models.map((item) => item.selection.model)).toEqual([
+      "ship-model",
+      "return-model",
+    ]);
+    expect(runEvents(store, "run-grant").at(-1)?.type).toBe("run.succeeded");
+  });
+
+  it("allows only one concurrent grant for a succeeded exhausted task", async () => {
+    const runtime = new FakeRuntime();
+    const configure = deferred();
+    runtime.configureBarrier = async (selection) => {
+      if (selection.model === "ship-model") await configure.promise;
+    };
+    runtime.waits.push(done());
+    const store = new MemoryStore();
+    await seedSucceededShip(store, "run-concurrent", [
+      { task: 9, pass: 3, budget: 3, status: "exhausted" },
+    ]);
+    const { engine } = engineFor(runtime, store, shipOnlyPipeline);
+    const results = await Promise.allSettled([
+      engine.grantPasses("run-concurrent", 9, 1),
+      engine.grantPasses("run-concurrent", 9, 1),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(rejected?.status === "rejected" ? rejected.reason : undefined).toBeInstanceOf(
+      GrantPassesError,
+    );
+    configure.resolve();
+    await waitUntil(() => terminal(store, "run-concurrent"));
+    expect(
+      runEvents(store, "run-concurrent").filter(
+        (event) => event.type === "ship.passes_granted",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("rejects invalid, running, and non-exhausted pass grants", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryStore();
+    await seed(store, "run-running", [created("feat/petals-running", shipOnlyPipeline)]);
+    await seedSucceededShip(store, "run-accepted", [
+      { task: 9, pass: 3, budget: 3, status: "accepted" },
+    ]);
+    await seedSucceededShip(store, "run-invalid-count", [
+      { task: 9, pass: 3, budget: 3, status: "exhausted" },
+    ]);
+    const { engine } = engineFor(runtime, store, shipOnlyPipeline);
+
+    await expect(engine.grantPasses("missing", 9, 1)).rejects.toBeInstanceOf(
+      GrantPassesError,
+    );
+    await expect(engine.grantPasses("run-running", 9, 1)).rejects.toBeInstanceOf(
+      GrantPassesError,
+    );
+    await expect(engine.grantPasses("run-accepted", 9, 1)).rejects.toBeInstanceOf(
+      GrantPassesError,
+    );
+    await expect(
+      engine.grantPasses("run-invalid-count", 9, 0),
+    ).rejects.toBeInstanceOf(GrantPassesError);
+    await expect(
+      engine.grantPasses("run-invalid-count", 9, 11),
+    ).rejects.toBeInstanceOf(GrantPassesError);
+    expect(
+      runEvents(store, "run-invalid-count").filter(
+        (event) => event.type === "ship.passes_granted",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("recovers an interrupted grant round without sending its prompt twice", async () => {
+    const store = new MemoryStore();
+    const runId = "run-grant-recovery";
+    await seed(store, runId, [
+      created("feat/petals-recovery", shipOnlyPipeline),
+      { type: "thread.attached", threadId: "thread-1" },
+      startStage("ship"),
+      startAction("ship", "ship", `${runId}:ship:ship:ship`),
+      {
+        type: "ship.task_progress",
+        stageId: "ship",
+        actionId: "ship",
+        tasks: [{ task: 9, pass: 3, budget: 3, status: "exhausted" }],
+      },
+      {
+        type: "action.succeeded",
+        stageId: "ship",
+        actionId: "ship",
+        summary: "Ship relay completed.",
+      },
+      { type: "stage.succeeded", stageId: "ship" },
+      { type: "run.succeeded" },
+      {
+        type: "ship.passes_granted",
+        stageId: "ship",
+        actionId: "ship",
+        task: 9,
+        passes: 2,
+        budget: 5,
+      },
+      startAction("ship", "ship", `${runId}:ship:ship:ship:round-1`),
+      startAction("ship", "ship", `${runId}:ship:ship:configure-ship:round-1`),
+      startAction("ship", "ship", `${runId}:ship:ship:send-ship-prompt:round-1`),
+    ]);
+    const runtime = new FakeRuntime();
+    runtime.waits.push(done());
+    runtime.progress = [
+      { task: 9, pass: 4, budget: 5, status: "accepted" },
+    ];
+    runtime.reconciliations.push({
+      status: "found",
+      receipt: { runId: "resumed-send", messageId: "resumed-message" },
+    });
+    const engine = createEngine({
+      runtime,
+      store,
+      clock: new TestClock(),
+      pipelines: [shipOnlyPipeline],
+    });
+
+    await engine.resumeAll();
+    await waitUntil(() => terminal(store, runId));
+    expect(runtime.sends).toHaveLength(0);
+    expect(runtime.models.map((item) => item.selection.model)).toEqual([
+      "ship-model",
+      "return-model",
+    ]);
+    expect(runEvents(store, runId).at(-1)?.type).toBe("run.succeeded");
+  });
+
+  it("resumes after shutdown mid-round and reconciles the existing prompt", async () => {
+    const store = new MemoryStore();
+    const runId = "run-shutdown-round";
+    await seedSucceededShip(store, runId, [
+      { task: 9, pass: 3, budget: 3, status: "exhausted" },
+    ]);
+    const send = deferred();
+    const firstRuntime = new FakeRuntime();
+    firstRuntime.sendBarrier = send.promise;
+    const first = createEngine({
+      runtime: firstRuntime,
+      store,
+      clock: new TestClock(),
+      pipelines: [shipOnlyPipeline],
+    });
+    await first.grantPasses(runId, 9, 2);
+    await waitUntil(() => firstRuntime.sends.length === 1);
+    await first.shutdown();
+
+    const resumedRuntime = new FakeRuntime();
+    resumedRuntime.waits.push(done());
+    resumedRuntime.progress = [
+      { task: 9, pass: 4, budget: 5, status: "accepted" },
+    ];
+    resumedRuntime.reconciliations.push({
+      status: "found",
+      receipt: { runId: "resumed-send", messageId: "resumed-message" },
+    });
+    const resumed = createEngine({
+      runtime: resumedRuntime,
+      store,
+      clock: new TestClock(),
+      pipelines: [shipOnlyPipeline],
+    });
+    await resumed.resumeAll();
+    await waitUntil(() => terminal(store, runId));
+    expect(firstRuntime.sends).toHaveLength(1);
+    expect(resumedRuntime.sends).toHaveLength(0);
+    expect(resumedRuntime.models.map((item) => item.selection.model)).toEqual([
+      "ship-model",
+      "return-model",
+    ]);
+    expect(runEvents(store, runId).at(-1)?.type).toBe("run.succeeded");
   });
 
   it("captures complete Markdown snapshots and assigns revisions across changes", async () => {
@@ -1438,6 +1709,57 @@ describe("engine", () => {
       "return-model",
     ]);
     expect(project(runEvents(store, run.id))?.run.status).toBe("stopped");
+  });
+
+  it("restores the return model when stopping a grant round with an earlier return recorded", async () => {
+    const runtime = new FakeRuntime();
+    const store = new MemoryStore();
+    const runId = "run-stop-grant-round";
+    await seedSucceededShip(store, runId, [
+      { task: 9, pass: 3, budget: 3, status: "exhausted" },
+    ]);
+    for (const phase of ["ship", "return"] as const)
+      await store.append({
+        type: "ship.model_changed",
+        runId,
+        seq: runEvents(store, runId).length + 1,
+        at: stamp,
+        stageId: "ship",
+        actionId: "ship",
+        phase,
+        instanceId: phase === "ship" ? "codex-instance" : "claude-instance",
+        model: phase === "ship" ? "ship-model" : "return-model",
+        ...(phase === "ship"
+          ? { modelOptions: [{ id: "reasoningEffort", value: "medium" }] }
+          : { modelOptions: [{ id: "effort", value: "medium" }] }),
+      });
+    const engine = createEngine({
+      runtime,
+      store,
+      clock: new TestClock(),
+      pipelines: [shipOnlyPipeline],
+    });
+
+    await engine.grantPasses(runId, 9, 2);
+    await waitUntil(() => runtime.waitCalls === 1);
+    await engine.stop(runId);
+    await waitUntil(() => terminal(store, runId));
+
+    expect(runEvents(store, runId).at(-1)?.type).toBe("run.stopped");
+    expect(runtime.models.map((item) => item.selection.model)).toEqual([
+      "ship-model",
+      "return-model",
+    ]);
+    const grantIndex = runEvents(store, runId).findIndex(
+      (event) => event.type === "ship.passes_granted",
+    );
+    expect(
+      runEvents(store, runId)
+        .slice(grantIndex + 1)
+        .filter(
+          (event) => event.type === "ship.model_changed" && event.phase === "return",
+        ),
+    ).toHaveLength(1);
   });
 
   it("returns from stop while ship children are active, then restores after quiescence", async () => {

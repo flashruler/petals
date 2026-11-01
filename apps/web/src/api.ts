@@ -3,6 +3,8 @@ import {
   approvalResponseSchema,
   createIssueResponseSchema,
   getRunResponseSchema,
+  grantPassesRequestSchema,
+  grantPassesResponseSchema,
   modelsResponseSchema,
   projectsResponseSchema,
   reviewDocumentResponseSchema,
@@ -62,6 +64,15 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify(approvalRequestSchema.parse(body)),
+      },
+    ),
+  grantPasses: (runId: string, task: number, passes: number) =>
+    request(
+      `/api/runs/${encodeURIComponent(runId)}/tasks/${task}/passes`,
+      grantPassesResponseSchema,
+      {
+        method: "POST",
+        body: JSON.stringify(grantPassesRequestSchema.parse({ passes })),
       },
     ),
   stop: (runId: string) =>

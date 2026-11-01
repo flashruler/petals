@@ -25,6 +25,8 @@ PETALS_RUNTIME=fake pnpm dev
 
 The fake runtime provides one project named **Petals fake project** and returns scripted Study, Spec, and Ship results. To exercise the failed-turn UI, run `PETALS_RUNTIME=fake PETALS_FAKE_BAD_TURN=1 pnpm dev`; Study then ends without a valid `petals` result block. Fake mode does not mint a T3 token.
 
+Set `PETALS_FAKE_EXHAUSTED=1` with fake mode to show an exhausted Task 9 and exercise granting more Ship passes.
+
 `PETALS_FAKE_PAUSE_AFTER_RECEIPT=1` is a server-test hook that holds an accepted Spec delivery while shutdown/restart recovery is exercised; it is not a normal fake-development mode.
 
 ## Live T3 runs

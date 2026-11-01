@@ -132,6 +132,7 @@ export type ApprovalDecision = {
 };
 
 export class ApprovalReviewError extends Error {}
+export class GrantPassesError extends Error {}
 export type RunListener = (event: RunEvent) => void;
 type EventData = RunEvent extends infer Event
   ? Event extends RunEvent
@@ -434,13 +435,23 @@ export function createEngine({
       const current = await events(runId);
       if (detached) throw engineDetached;
       validate?.(current);
+      const lifecycle = lastWhere(
+        current,
+        (event) =>
+          event.type === "run.succeeded" ||
+          event.type === "run.failed" ||
+          event.type === "run.stopped" ||
+          event.type === "ship.passes_granted",
+      );
       if (
         current.some(
           (event) =>
             event.type === "run.succeeded" ||
             event.type === "run.failed" ||
             event.type === "run.stopped",
-        )
+        ) &&
+        lifecycle?.type !== "ship.passes_granted" &&
+        !(data.type === "ship.passes_granted" && lifecycle?.type === "run.succeeded")
       ) {
         throw new Error(`Run ${runId} is already terminal`);
       }
@@ -1136,17 +1147,38 @@ export function createEngine({
         `Ship action ${action.id} is absent from the registered pipeline definition`,
       );
     const current = await events(runId);
-    const shipKey = key(runId, stageId, action.id, "configure-ship");
+    const grants = current.filter(
+      (event) => event.type === "ship.passes_granted",
+    );
+    const round = grants.length;
+    const suffix = (name: string) =>
+      round === 0 ? name : `${name}:round-${round}`;
+    const roundGrant = grants.at(-1);
+    const shipKey = key(
+      runId,
+      stageId,
+      action.id,
+      suffix("configure-ship"),
+    );
+    const roundShipKey = key(runId, stageId, action.id, suffix("ship"));
     let shipModelMayBeConfigured = operationStarts(current, action.id).some(
       (event) =>
         event.type === "action.started" && event.idempotencyKey === shipKey,
     );
-    if (operationStarts(current, action.id).length === 0) {
+    const shipStarted = operationStarts(current, action.id).some(
+      (event) =>
+        event.type === "action.started" &&
+        event.idempotencyKey === roundShipKey,
+    );
+    if (
+      (round === 0 && operationStarts(current, action.id).length === 0) ||
+      (round > 0 && !shipStarted)
+    ) {
       await append(runId, {
         type: "action.started",
         stageId,
         actionId: action.id,
-        idempotencyKey: key(runId, stageId, action.id, "ship"),
+        idempotencyKey: roundShipKey,
       });
     }
     const thread = await threadId(runId);
@@ -1235,7 +1267,12 @@ export function createEngine({
       );
       if (isStopping(runId)) throw new Error("Run stopped");
 
-      const sentKey = key(runId, stageId, action.id, "send-ship-prompt");
+      const sentKey = key(
+        runId,
+        stageId,
+        action.id,
+        suffix("send-ship-prompt"),
+      );
       const intentExists = operationStarts(await events(runId), action.id).some(
         (event) =>
           event.type === "action.started" && event.idempotencyKey === sentKey,
@@ -1246,7 +1283,9 @@ export function createEngine({
         stageId,
         action.id,
         thread,
-        render(action.prompt, issue, ""),
+        round === 0
+          ? render(action.prompt, issue, "")
+          : `Continue the $three-pass-orchestrator run for the plan above. The user granted Task ${roundGrant!.task} ${roundGrant!.passes} more implementation passes, so its budget is now ${roundGrant!.budget}. Update its progress line to "pass P of ${roundGrant!.budget}", resume Task ${roundGrant!.task} with its same implementer and reviewer, run any dependent tasks that were skipped because of it, then redo the runtime verification, holistic, security, and final reviews for the changed work.`,
         sentKey,
         !intentExists,
       );
@@ -1294,7 +1333,12 @@ export function createEngine({
     } finally {
       if (restorationSafe && shipModelMayBeConfigured) {
         try {
-          const returnKey = key(runId, stageId, action.id, "configure-return");
+          const returnKey = key(
+            runId,
+            stageId,
+            action.id,
+            suffix("configure-return"),
+          );
           await append(runId, {
             type: "action.started",
             stageId,
@@ -1512,17 +1556,31 @@ export function createEngine({
       }
 
       history = await events(runId);
-      const shipConfigured = history.some(
+      const grants = history.filter(
+        (event) => event.type === "ship.passes_granted",
+      );
+      const round = grants.length;
+      const latestGrant = grants.at(-1);
+      const currentRoundEvents = latestGrant
+        ? history.slice(history.indexOf(latestGrant) + 1)
+        : history;
+      const roundKey = (name: string) =>
+        key(
+          runId,
+          stageId,
+          ship.id,
+          round === 0 ? name : `${name}:round-${round}`,
+        );
+      const shipConfigured = currentRoundEvents.some(
         (event) =>
           (event.type === "action.started" &&
             event.actionId === ship.id &&
-            event.idempotencyKey ===
-              key(runId, stageId, ship.id, "configure-ship")) ||
+            event.idempotencyKey === roundKey("configure-ship")) ||
           (event.type === "ship.model_changed" &&
             event.actionId === ship.id &&
             event.phase === "ship"),
       );
-      const returnRecorded = history.some(
+      const returnRecorded = currentRoundEvents.some(
         (event) =>
           event.type === "ship.model_changed" &&
           event.actionId === ship.id &&
@@ -1820,6 +1878,78 @@ export function createEngine({
       } finally {
         submittingApprovals.delete(queueKey);
       }
+    },
+
+    async grantPasses(
+      runId: string,
+      task: number,
+      passes: number,
+    ): Promise<void> {
+      if (detached) throw new Error("Engine has been shut down");
+      const validate = (current: RunEvent[]) => {
+        if (!Number.isInteger(passes) || passes < 1 || passes > 10)
+          throw new GrantPassesError("Passes must be an integer from 1 to 10");
+        const latest = project(current);
+        if (
+          isStopping(runId) ||
+          !latest ||
+          latest.run.status !== "succeeded"
+        )
+          throw new GrantPassesError(
+            "Passes can only be granted to a succeeded run",
+          );
+        const progress = lastWhere(
+          current,
+          (event) => event.type === "ship.task_progress",
+        );
+        const exhausted =
+          progress?.type === "ship.task_progress"
+            ? progress.tasks.find(
+                (item) => item.task === task && item.status === "exhausted",
+              )
+            : undefined;
+        if (!exhausted)
+          throw new GrantPassesError(
+            `Task ${task} is not exhausted in the latest ship progress`,
+          );
+        const shipStage = latest.pipeline.stages.find((stage) =>
+          stage.actions.some((action) => action.type === "ship-relay"),
+        );
+        const shipAction = shipStage?.actions.find(
+          (action) => action.type === "ship-relay",
+        );
+        if (!shipStage || !shipAction)
+          throw new GrantPassesError("The run has no Ship relay to reopen");
+        return {
+          stageId: shipStage.id,
+          actionId: shipAction.id,
+          budget: exhausted.budget + passes,
+        };
+      };
+      const initial = validate(await events(runId));
+      await append(
+        runId,
+        {
+          type: "ship.passes_granted",
+          stageId: initial.stageId,
+          actionId: initial.actionId,
+          task,
+          passes,
+          budget: initial.budget,
+        },
+        (current) => {
+          const latest = validate(current);
+          if (
+            latest.stageId !== initial.stageId ||
+            latest.actionId !== initial.actionId ||
+            latest.budget !== initial.budget
+          )
+            throw new GrantPassesError(
+              "Ship progress changed before passes could be granted",
+            );
+        },
+      );
+      void launchDrive(runId);
     },
 
     async stop(runId: string): Promise<void> {

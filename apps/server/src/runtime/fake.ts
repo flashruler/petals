@@ -11,7 +11,13 @@ import type {
   DeliveryReceipt,
   ThreadLookup,
 } from "@petals/engine";
-import { fakeCalls, fakeDeliveries, fakeThreads } from "../db/schema.js";
+import {
+  fakeCalls,
+  fakeDeliveries,
+  fakeThreads,
+  runEvents,
+  runs,
+} from "../db/schema.js";
 import type { StoreDatabase } from "../db/store.js";
 
 const projects: Project[] = [
@@ -45,6 +51,7 @@ export function createFakeRuntime(
     db.insert(fakeCalls).values({ method, deliveryKey }).run();
   const reviewDocuments =
     options.reviewDocuments ?? process.env.PETALS_FAKE_REVIEW_DOCUMENTS === "1";
+  const exhaustedFixture = process.env.PETALS_FAKE_EXHAUSTED === "1";
   const fakeReply = (prompt: string) => {
     if (options.badTurn && prompt.includes("study/SKILL.md"))
       return "No petals block.";
@@ -298,16 +305,40 @@ export function createFakeRuntime(
     async configureModel() {
       recordCall("configureModel");
     },
-    async readShipProgress() {
+    async readShipProgress(threadId) {
       const [count] = db
         .select({ count: sql<number>`count(*)` })
         .from(fakeCalls)
         .where(eq(fakeCalls.method, "readShipProgress"))
         .all();
       recordCall("readShipProgress");
+      if (exhaustedFixture) {
+        const run = db
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.threadId, threadId))
+          .get();
+        const exhaustedTaskGranted = run
+          ? db
+              .select({ payload: runEvents.payload })
+              .from(runEvents)
+              .where(eq(runEvents.runId, run.id))
+              .all()
+              .some(
+                ({ payload }) =>
+                  payload.type === "ship.passes_granted" && payload.task === 9,
+              )
+          : false;
+        return [
+          { task: 8, pass: 1, budget: 3, status: "accepted" },
+          exhaustedTaskGranted
+            ? { task: 9, pass: 4, budget: 5, status: "accepted" }
+            : { task: 9, pass: 3, budget: 3, status: "exhausted" },
+        ];
+      }
       return (count?.count ?? 0) < 2
-        ? [{ task: 8, pass: 1, status: "in progress" }]
-        : [{ task: 8, pass: 1, status: "accepted" }];
+        ? [{ task: 8, pass: 1, budget: 3, status: "in progress" }]
+        : [{ task: 8, pass: 1, budget: 3, status: "accepted" }];
     },
     async pickInstance(kind) {
       recordCall(`pickInstance:${kind}`);

@@ -118,7 +118,8 @@ export const taskProgressStatusSchema = z.enum([
 
 export const taskProgressSchema = z.object({
   task: z.number().int().positive(),
-  pass: z.number().int().positive().max(3),
+  pass: z.number().int().positive(),
+  budget: z.number().int().positive().default(3),
   status: taskProgressStatusSchema,
 });
 
@@ -219,6 +220,14 @@ export const runEventSchema = z.discriminatedUnion("type", [
     stageId: z.string().min(1),
     actionId: z.string().min(1),
     tasks: z.array(taskProgressSchema),
+  }),
+  runEventBaseSchema.extend({
+    type: z.literal("ship.passes_granted"),
+    stageId: z.string().min(1),
+    actionId: z.string().min(1),
+    task: z.number().int().positive(),
+    passes: z.number().int().min(1).max(10),
+    budget: z.number().int().positive(),
   }),
   runEventBaseSchema.extend({
     type: z.literal("ship.model_changed"),
@@ -446,6 +455,12 @@ export const approvalRequestSchema = z.object({
 export const approvalResponseSchema = z.object({ run: runSchema });
 
 export const stopResponseSchema = z.object({ run: runSchema });
+
+export const grantPassesRequestSchema = z.object({
+  passes: z.number().int().min(1).max(10),
+});
+
+export const grantPassesResponseSchema = z.object({ run: runSchema });
 
 export type AgentTurnAction = z.infer<typeof agentTurnActionSchema>;
 export type ApprovalAction = z.infer<typeof approvalActionSchema>;

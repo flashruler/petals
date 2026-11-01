@@ -343,6 +343,29 @@ function RunViewSession({ runId }: { runId: string }) {
     }
   }
 
+  async function grantPasses(task: number, passes: number) {
+    if (!projection || lock.current) return;
+    lock.current = true;
+    setSubmitting(true);
+    setActionError("");
+    try {
+      await api.grantPasses(runId, task, passes);
+      if (!sessionActive.current) return;
+      const refreshed = await api.run(runId);
+      if (!sessionActive.current) return;
+      setInitial(refreshed);
+      setEvents((current) => mergeEvents(current, refreshed.events));
+    } catch (reason) {
+      if (sessionActive.current)
+        setActionError(
+          readableError(reason, "Could not add passes to this task."),
+        );
+    } finally {
+      lock.current = false;
+      if (sessionActive.current) setSubmitting(false);
+    }
+  }
+
   if (loadingError)
     return (
       <p className={styles.error} role="alert">
@@ -373,6 +396,7 @@ function RunViewSession({ runId }: { runId: string }) {
       liveError={liveError}
       onApproval={submitApproval}
       onStop={stop}
+      onGrantPasses={grantPasses}
       reviewDocuments={reviewDocuments}
       documentsLoading={documentsLoading}
       documentsError={documentsError}
@@ -419,6 +443,7 @@ export function RunDetails({
   liveError,
   onApproval,
   onStop,
+  onGrantPasses = () => undefined,
   reviewDocuments,
   documentsLoading = false,
   documentsError = "",
@@ -441,6 +466,7 @@ export function RunDetails({
   liveError: string;
   onApproval(decision: "approve" | "changes_requested"): void;
   onStop(): void;
+  onGrantPasses?(task: number, passes: number): void;
   reviewDocuments?: ReviewDocumentsResponse | null;
   documentsLoading?: boolean;
   documentsError?: string;
@@ -860,6 +886,9 @@ export function RunDetails({
                     display={actionDisplays.get(action)!}
                     projected={action}
                     threadId={projection.run.threadId}
+                    runStatus={projection.run.status}
+                    submitting={submitting}
+                    onGrantPasses={onGrantPasses}
                   />
                 ))
               )}
@@ -1160,10 +1189,16 @@ function ActionCard({
   display,
   projected,
   threadId,
+  runStatus,
+  submitting,
+  onGrantPasses,
 }: {
   display: ActionDisplay;
   projected: ProjectedAction;
   threadId: string | null;
+  runStatus: RunProjection["run"]["status"];
+  submitting: boolean;
+  onGrantPasses(task: number, passes: number): void;
 }) {
   return (
     <article className={styles.actionCard}>
@@ -1188,14 +1223,56 @@ function ActionCard({
           {projected.tasks.map((task) => (
             <div className={styles.taskRow} key={task.task}>
               <span>Task {task.task}</span>
-              <span>pass {task.pass} of 3</span>
+              <span>{`pass ${task.pass} of ${task.budget ?? 3}`}</span>
               <StatusPill status={task.status} />
+              {runStatus === "succeeded" && task.status === "exhausted" && (
+                <TaskGrantControl
+                  task={task.task}
+                  submitting={submitting}
+                  onGrantPasses={onGrantPasses}
+                />
+              )}
             </div>
           ))}
         </div>
       )}
       <ThreadLink threadId={threadId} />
     </article>
+  );
+}
+
+function TaskGrantControl({
+  task,
+  submitting,
+  onGrantPasses,
+}: {
+  task: number;
+  submitting: boolean;
+  onGrantPasses(task: number, passes: number): void;
+}) {
+  const [passes, setPasses] = useState(1);
+  const inputId = `task-extra-passes-${task}`;
+  return (
+    <div className={styles.taskGrant}>
+      <label htmlFor={inputId}>Extra passes for Task {task}</label>
+      <input
+        id={inputId}
+        type="number"
+        min={1}
+        max={10}
+        step={1}
+        value={passes}
+        onChange={(event) => setPasses(Number(event.currentTarget.value))}
+      />
+      <button
+        type="button"
+        className={styles.secondaryButton}
+        disabled={submitting || !Number.isInteger(passes) || passes < 1 || passes > 10}
+        onClick={() => onGrantPasses(task, passes)}
+      >
+        Add passes
+      </button>
+    </div>
   );
 }
 

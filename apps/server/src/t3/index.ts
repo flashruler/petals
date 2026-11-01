@@ -263,12 +263,17 @@ function validateT3Origin(value: string): string {
 export function parseShipProgress(contents: string): TaskProgress[] {
   const tasks: TaskProgress[] = [];
   for (const match of contents.matchAll(
-    /^Task (\d+) · pass ([1-3]) of 3 · (pending|in progress|accepted|exhausted|skipped)$/gm,
+    /^Task (\d+) · pass (\d+) of (\d+) · (pending|in progress|accepted|exhausted|skipped)$/gm,
   )) {
+    const task = Number(match[1]);
+    const pass = Number(match[2]);
+    const budget = Number(match[3]);
+    if (task <= 0 || pass <= 0 || budget <= 0) continue;
     tasks.push({
-      task: Number(match[1]),
-      pass: Number(match[2]),
-      status: match[3] as TaskProgress["status"],
+      task,
+      pass,
+      budget,
+      status: match[4] as TaskProgress["status"],
     });
   }
   return tasks;

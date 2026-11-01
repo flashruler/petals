@@ -5,6 +5,7 @@ import {
   attachmentSchema,
   approvalRequestSchema,
   createIssueRequestSchema,
+  grantPassesRequestSchema,
   modelSelectionSchema,
   reviewDocumentResponseSchema,
   reviewDocumentsResponseSchema,
@@ -15,6 +16,7 @@ import {
 } from "@petals/contracts";
 import {
   ApprovalReviewError,
+  GrantPassesError,
   createEngine,
   pendingReviewDocument,
   project,
@@ -328,6 +330,35 @@ export function createApp({
       if (error instanceof ApprovalReviewError)
         throw new ApiError(409, error.message);
       throw new ApiError(409, "Approval is not currently awaited.");
+    }
+    ensureActive(c, requestTokens);
+    const updated = await store.getRun(runId);
+    if (!updated) return c.json({ error: "Run not found." }, 404);
+    const projection = project(updated.events);
+    return c.json({ run: projection!.run });
+  });
+
+  app.post("/api/runs/:id/tasks/:task/passes", async (c) => {
+    const runId = c.req.param("id");
+    const rawTask = c.req.param("task");
+    const task = Number(rawTask);
+    if (!/^\d+$/.test(rawTask) || !Number.isSafeInteger(task) || task < 1)
+      throw new ApiError(400, "Invalid task number.");
+    if (!(await store.getRun(runId)))
+      return c.json({ error: "Run not found." }, 404);
+    ensureActive(c, requestTokens);
+    const { passes } = await parseBody(
+      c.req.raw,
+      grantPassesRequestSchema.strict(),
+    );
+    ensureActive(c, requestTokens);
+    try {
+      await engine.grantPasses(runId, task, passes);
+    } catch (error) {
+      ensureActive(c, requestTokens);
+      if (error instanceof GrantPassesError)
+        throw new ApiError(409, error.message);
+      throw error;
     }
     ensureActive(c, requestTokens);
     const updated = await store.getRun(runId);

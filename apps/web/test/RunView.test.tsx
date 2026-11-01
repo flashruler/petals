@@ -10,6 +10,7 @@ import {
 import type { RunEvent } from "@petals/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { project } from "@petals/engine/project";
+import { api } from "../src/api";
 import { RunDetails, RunView } from "../src/ui/RunView";
 import { RunsList } from "../src/ui/RunsList";
 import {
@@ -173,6 +174,112 @@ afterEach(() => {
 });
 
 describe("RunView", () => {
+  it("offers Add passes for an exhausted task on a succeeded run", () => {
+    const events = shipModelEvents.map((item) =>
+      item.type === "ship.task_progress"
+        ? event("ship.task_progress", item.seq, {
+            stageId: item.stageId,
+            actionId: item.actionId,
+            tasks: [{ task: 6, pass: 3, budget: 3, status: "exhausted" }],
+          })
+        : item,
+    );
+    const projection = project(events)!;
+    expect(projection.run.status).toBe("succeeded");
+    render(
+      <RunDetails
+        projection={projection}
+        comment=""
+        setComment={() => undefined}
+        submitting={false}
+        actionError=""
+        liveError=""
+        onApproval={() => undefined}
+        onStop={() => undefined}
+      />,
+    );
+
+    const taskRow = screen.getByText("Task 6").closest("div");
+    expect(taskRow).not.toBeNull();
+    expect(
+      within(taskRow!).getByRole("button", { name: "Add passes" }),
+    ).toBeTruthy();
+  });
+
+  it("shows the task budget and grants the selected number of passes", async () => {
+    const events = shipModelEvents.map((item) =>
+      item.type === "ship.task_progress"
+        ? event("ship.task_progress", item.seq, {
+            stageId: item.stageId,
+            actionId: item.actionId,
+            tasks: [{ task: 6, pass: 3, budget: 5, status: "exhausted" }],
+          })
+        : item,
+    );
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ run: responseRun().run }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <RunDetails
+        projection={project(events)!}
+        comment=""
+        setComment={() => undefined}
+        submitting={false}
+        actionError=""
+        liveError=""
+        onApproval={() => undefined}
+        onStop={() => undefined}
+        onGrantPasses={(task, passes) => void api.grantPasses("run/1", task, passes)}
+      />,
+    );
+    const taskRow = screen.getByText("Task 6").closest("div")!;
+    expect(within(taskRow).getByText("pass 3 of 5")).toBeTruthy();
+    const input = within(taskRow).getByLabelText("Extra passes for Task 6");
+    expect((input as HTMLInputElement).value).toBe("1");
+    fireEvent.change(input, { target: { value: "2" } });
+    fireEvent.click(within(taskRow).getByRole("button", { name: "Add passes" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/runs/run%2F1/tasks/6/passes");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ passes: 2 });
+  });
+
+  it("does not offer pass grants for running runs or accepted tasks", () => {
+    const exhaustedEvents = shipModelEvents.map((item) =>
+      item.type === "ship.task_progress"
+        ? event("ship.task_progress", item.seq, {
+            stageId: item.stageId,
+            actionId: item.actionId,
+            tasks: [{ task: 6, pass: 3, budget: 3, status: "exhausted" }],
+          })
+        : item,
+    );
+    const running = project(exhaustedEvents.filter((item) => item.type !== "run.succeeded"))!;
+    const accepted = project(exhaustedEvents.map((item) =>
+      item.type === "ship.task_progress"
+        ? event("ship.task_progress", item.seq, {
+            stageId: item.stageId,
+            actionId: item.actionId,
+            tasks: [{ task: 6, pass: 3, budget: 3, status: "accepted" }],
+          })
+        : item,
+    ))!;
+    for (const projection of [running, accepted]) {
+      const { unmount } = render(
+        <RunDetails
+          projection={projection}
+          comment=""
+          setComment={() => undefined}
+          submitting={false}
+          actionError=""
+          liveError=""
+          onApproval={() => undefined}
+          onStop={() => undefined}
+        />,
+      );
+      expect(screen.queryByRole("button", { name: "Add passes" })).toBeNull();
+      unmount();
+    }
+  });
+
   it("projects stage state, the T3 handoff, and ship task progress from fixture events", () => {
     const projection = project(taskEvents)!;
     render(

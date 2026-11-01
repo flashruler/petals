@@ -107,6 +107,19 @@ async function postApproval(
   });
 }
 
+async function postPassGrant(
+  app: Awaited<ReturnType<typeof createServer>>["app"],
+  runId: string,
+  task: string | number,
+  passes: number,
+) {
+  return app.request(`/api/runs/${runId}/tasks/${task}/passes`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ passes }),
+  });
+}
+
 function eventSeqs(chunk: Uint8Array) {
   return new TextDecoder()
     .decode(chunk)
@@ -118,6 +131,150 @@ function eventSeqs(chunk: Uint8Array) {
 }
 
 describe("server API and runtime wiring", () => {
+  it("validates pass grants and rejects grants while a run is active", async () => {
+    const context = await setup();
+    expect(
+      (await postPassGrant(context.app, "missing-run", 9, 1)).status,
+    ).toBe(404);
+
+    const { run } = await createIssue(context.app);
+    await waitForRun(context.app, run.id, (events) =>
+      events.some(
+        (event) =>
+          event.type === "action.started" &&
+          event.actionId === "approve-outline",
+      ),
+    );
+    expect((await postPassGrant(context.app, run.id, "nope", 1)).status).toBe(
+      400,
+    );
+    expect((await postPassGrant(context.app, run.id, 9, 0)).status).toBe(400);
+    expect((await postPassGrant(context.app, run.id, 9, 1)).status).toBe(409);
+  });
+
+  it("recovers a granted fake Ship run after restart without resending its prompt", async () => {
+    const oldExhausted = process.env.PETALS_FAKE_EXHAUSTED;
+    process.env.PETALS_FAKE_EXHAUSTED = "1";
+    const paused = deferred<void>();
+    const reachedGrantSend = deferred<string>();
+    try {
+      const firstContext = await setup({
+        beforeWait: async (deliveryKey) => {
+          if (!deliveryKey.endsWith(":send-ship-prompt:round-1")) return;
+          reachedGrantSend.resolve(deliveryKey);
+          await paused.promise;
+        },
+      });
+      const { run } = await createIssue(firstContext.app);
+      await waitForRun(firstContext.app, run.id, (events) =>
+        events.some(
+          (event) =>
+            event.type === "action.started" &&
+            event.actionId === "approve-outline",
+        ),
+      );
+      expect(
+        (await postApproval(firstContext.app, run.id, "approve-outline", "approve"))
+          .status,
+      ).toBe(200);
+      await waitForRun(firstContext.app, run.id, (events) =>
+        events.some(
+          (event) =>
+            event.type === "action.started" &&
+            event.actionId === "approve-spec",
+        ),
+      );
+      expect(
+        (await postApproval(firstContext.app, run.id, "approve-spec", "approve"))
+          .status,
+      ).toBe(200);
+      const first = await waitForRun(
+        firstContext.app,
+        run.id,
+        (_events, status) => status === "succeeded",
+        10_000,
+      );
+      const firstProgress = first.events.find(
+        (event) => event.type === "ship.task_progress",
+      ) as {
+        tasks?: Array<{
+          task: number;
+          pass: number;
+          budget: number;
+          status: string;
+        }>;
+      } | undefined;
+      expect(firstProgress?.tasks).toEqual([
+        { task: 8, pass: 1, budget: 3, status: "accepted" },
+        { task: 9, pass: 3, budget: 3, status: "exhausted" },
+      ]);
+
+      const grant = await postPassGrant(firstContext.app, run.id, 9, 2);
+      expect(grant.status).toBe(200);
+      expect((await grant.json()).run.status).toBe("running");
+      expect(await reachedGrantSend.promise).toContain(
+        ":send-ship-prompt:round-1",
+      );
+      const sendCountBeforeRestart = fakeCallCounts(firstContext).send;
+      await firstContext.close();
+      paused.resolve();
+
+      const context = await createServer({
+        dbPath: firstContext.dbPath,
+        runtimeMode: "fake",
+      });
+      contexts.push(context);
+      const completed = await waitForRun(
+        context.app,
+        run.id,
+        (events, status) =>
+          status === "succeeded" &&
+          events.filter((event) => event.type === "run.succeeded").length ===
+            2,
+        10_000,
+      );
+      const lastProgress = completed.events
+        .filter((event) => event.type === "ship.task_progress")
+        .at(-1) as {
+        tasks?: Array<{
+          task: number;
+          pass: number;
+          budget: number;
+          status: string;
+        }>;
+      } | undefined;
+      expect(lastProgress?.tasks).toEqual([
+        { task: 8, pass: 1, budget: 3, status: "accepted" },
+        { task: 9, pass: 4, budget: 5, status: "accepted" },
+      ]);
+      const roundKeys = completed.events
+        .filter((event) => event.type === "action.started")
+        .map((event) => (event as { idempotencyKey?: string }).idempotencyKey)
+        .filter((key): key is string => Boolean(key));
+      for (const suffix of [
+        ":configure-ship:round-1",
+        ":ship:round-1",
+        ":send-ship-prompt:round-1",
+        ":configure-return:round-1",
+      ])
+        expect(roundKeys.some((key) => key.endsWith(suffix))).toBe(true);
+      const sentKeys = context.store.db
+        .select({ deliveryKey: fakeCalls.deliveryKey })
+        .from(fakeCalls)
+        .where(sql`${fakeCalls.method} = 'send'`)
+        .all()
+        .map(({ deliveryKey }) => deliveryKey);
+      expect(
+        sentKeys.some((key) => key?.endsWith(":send-ship-prompt:round-1")),
+      ).toBe(true);
+      expect(fakeCallCounts(context).send).toBe(sendCountBeforeRestart);
+    } finally {
+      paused.resolve();
+      if (oldExhausted === undefined) delete process.env.PETALS_FAKE_EXHAUSTED;
+      else process.env.PETALS_FAKE_EXHAUSTED = oldExhausted;
+    }
+  }, 20_000);
+
   it("lists models, stores uploaded PNG metadata, launches with it, and keeps JSON creation", async () => {
     const launches: Parameters<
       NonNullable<FakeRuntimeOptions["onLaunch"]>

@@ -5,6 +5,8 @@ import {
   approvalActionSchema,
   approvalRequestSchema,
   createIssueRequestSchema,
+  grantPassesRequestSchema,
+  grantPassesResponseSchema,
   issueSchema,
   modelSelectionSchema,
   modelsResponseSchema,
@@ -139,12 +141,21 @@ const eventFixtures: RunEvent[] = [
     stageId: "ship",
     actionId: "ship",
     tasks: [
-      { task: 1, pass: 1, status: "pending" },
-      { task: 2, pass: 2, status: "in progress" },
-      { task: 3, pass: 3, status: "accepted" },
-      { task: 4, pass: 1, status: "exhausted" },
-      { task: 5, pass: 1, status: "skipped" },
+      { task: 1, pass: 1, budget: 3, status: "pending" },
+      { task: 2, pass: 2, budget: 3, status: "in progress" },
+      { task: 3, pass: 3, budget: 3, status: "accepted" },
+      { task: 4, pass: 1, budget: 3, status: "exhausted" },
+      { task: 5, pass: 1, budget: 3, status: "skipped" },
     ],
+  },
+  {
+    ...stamp,
+    type: "ship.passes_granted",
+    stageId: "ship",
+    actionId: "ship",
+    task: 4,
+    passes: 2,
+    budget: 5,
   },
   {
     ...stamp,
@@ -242,6 +253,54 @@ describe("contracts", () => {
         event,
       );
     }
+  });
+
+  it("defaults legacy progress budgets and accepts a larger budget", () => {
+    const legacy = runEventSchema.parse({
+      ...stamp,
+      type: "ship.task_progress",
+      stageId: "ship",
+      actionId: "ship",
+      tasks: [{ task: 1, pass: 1, status: "accepted" }],
+    });
+    expect(legacy).toMatchObject({
+      tasks: [{ task: 1, pass: 1, budget: 3, status: "accepted" }],
+    });
+
+    expect(
+      runEventSchema.parse({
+        ...stamp,
+        type: "ship.task_progress",
+        stageId: "ship",
+        actionId: "ship",
+        tasks: [{ task: 6, pass: 4, budget: 5, status: "in progress" }],
+      }),
+    ).toMatchObject({
+      tasks: [{ task: 6, pass: 4, budget: 5, status: "in progress" }],
+    });
+  });
+
+  it("validates grants between one and ten passes", () => {
+    expect(grantPassesRequestSchema.parse({ passes: 2 })).toEqual({
+      passes: 2,
+    });
+    expect(() => grantPassesRequestSchema.parse({ passes: 0 })).toThrow();
+    expect(() => grantPassesRequestSchema.parse({ passes: 11 })).toThrow();
+    expect(
+      grantPassesResponseSchema.parse({
+        run: {
+          id: "run-1",
+          issueId: issue.id,
+          pipelineId: pipeline.id,
+          pipelineVersion: pipeline.version,
+          threadId: null,
+          worktreeBranch: "feat/petals-run-1",
+          status: "running",
+          currentStageId: "ship",
+          createdAt: issue.createdAt,
+        },
+      }),
+    ).toHaveProperty("run.id", "run-1");
   });
 
   it("round-trips pipeline, stage, issue, run, and API request schemas", () => {

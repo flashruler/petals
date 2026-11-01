@@ -120,6 +120,21 @@ export function project(events: RunEvent[]): RunProjection | null {
     }
     if (projected && event.type === "ship.task_progress")
       projected.tasks = event.tasks;
+    if (event.type === "ship.passes_granted") {
+      run.status = "running";
+      run.currentStageId = event.stageId;
+      const reopenedStage = stages.find(
+        (item) => item.stage.id === event.stageId,
+      );
+      if (reopenedStage) {
+        reopenedStage.status = "in_progress";
+        const shipAction = reopenedStage.actions.find(
+          (item) => item.action.id === event.actionId,
+        );
+        if (shipAction) shipAction.status = "in_progress";
+      }
+      needsUserInT3 = undefined;
+    }
     if (projected && event.type === "ship.model_changed")
       (projected.modelChanges ??= []).push(event);
     if (

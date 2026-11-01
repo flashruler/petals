@@ -48,7 +48,7 @@ function fakeMcp(
 }
 
 describe("T3 adapter", () => {
-  it("parses every three-pass status and ignores non-progress rows", () => {
+  it("parses every pass status with its budget and ignores malformed rows", () => {
     expect(
       parseShipProgress(
         [
@@ -57,16 +57,21 @@ describe("T3 adapter", () => {
           "Task 3 · pass 3 of 3 · accepted",
           "Task 4 · pass 1 of 3 · exhausted",
           "Task 5 · pass 1 of 3 · skipped",
-          "Task 6 · pass 4 of 3 · pending",
+          "Task 6 · pass 4 of 5 · pending",
+          "Task 7 · pass four of five · pending",
+          "Task 0 · pass 1 of 3 · pending",
+          "Task 8 · pass 0 of 3 · pending",
+          "Task 9 · pass 1 of 0 · pending",
           "unrelated text",
         ].join("\n"),
       ),
     ).toEqual([
-      { task: 1, pass: 1, status: "pending" },
-      { task: 2, pass: 2, status: "in progress" },
-      { task: 3, pass: 3, status: "accepted" },
-      { task: 4, pass: 1, status: "exhausted" },
-      { task: 5, pass: 1, status: "skipped" },
+      { task: 1, pass: 1, budget: 3, status: "pending" },
+      { task: 2, pass: 2, budget: 3, status: "in progress" },
+      { task: 3, pass: 3, budget: 3, status: "accepted" },
+      { task: 4, pass: 1, budget: 3, status: "exhausted" },
+      { task: 5, pass: 1, budget: 3, status: "skipped" },
+      { task: 6, pass: 4, budget: 5, status: "pending" },
     ]);
   });
 

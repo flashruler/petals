@@ -52,6 +52,20 @@ describe("typed API helpers", () => {
     expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/runs/run-1/stop");
   });
 
+  it("sends a contract-shaped pass grant request", async () => {
+    const run = responseRun().run;
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ run }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.grantPasses("run/1", 6, 2)).resolves.toEqual({ run });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/runs/run%2F1/tasks/6/passes");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ passes: 2 });
+  });
+
   it("parses the available model providers", async () => {
     const providers = [{
       instanceId: "claude-primary",

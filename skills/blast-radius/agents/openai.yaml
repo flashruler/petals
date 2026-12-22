@@ -1,0 +1,4 @@
+interface:
+  display_name: "Blast Radius"
+  short_description: "Trace downstream consumers and verify adjacent workflows"
+  default_prompt: "Use $blast-radius to trace downstream impact and verify adjacent workflows for this change."

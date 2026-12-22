@@ -1,0 +1,42 @@
+---
+name: deliver
+description: Prepare a branch for merge, open or update a pull request, monitor CI, and resolve review feedback with explicit autonomy boundaries (full-stop by default; full-send only when explicitly authorized) when the user invokes $deliver.
+---
+
+# Deliver
+
+Read and follow `~/.codex/skills/flow/ROUTING.md` and `~/.codex/skills/flow/references/review.md`. Follow T3 Code's pull request linking and watching rules (`pull_request_*`, `link_pull_request`, `watch_pull_request`, `ci_logs`, `ci_rerun`, `unwatch_pull_request`).
+
+## Explicit autonomy modes
+
+Never assume merge authorization. Select the mode strictly from what the user asked:
+
+| Mode | Trigger | Allowed actions | Stops at |
+| --- | --- | --- | --- |
+| **`full-stop` (default)** | `$deliver`, `$deliver prepare`, `$deliver full-stop`, or unspecified | Push branch, create/update PR, link PR, monitor CI, triage & fix CI/review issues within approved scope | Green CI + resolved comments — **NEVER merges** |
+| **`full-send` (explicit only)** | User explicitly asks for `$deliver full-send` or explicitly authorizes merging | Everything in `full-stop`, plus merge once all required checks, reviews, and policies pass | Merged PR (only if green & approved) |
+
+If `$council` has not approved the current state (or edits occurred after approval), warn the user before pushing or offer to run `$council` first.
+
+## Protocol
+
+1. **Preflight check.**
+   - Verify current branch is a named feature/fix/chore branch (never push directly to `main`, `master`, `prod`, `production`, `uat`, `staging`, or `dev`).
+   - Check `git status`, `git diff`, and `git log` against the base branch. Confirm no stray scratch files, debug logs, or secrets are staged.
+   - Ensure required local verification (`$prove` / test suite) passes on `HEAD`.
+2. **Create or update PR.**
+   - Push the branch cleanly (no force-push unless the user explicitly approves or it's an unshared rebase they asked for).
+   - Use T3 `pull_request_create` (or `gh` only if T3 PR tools are absent or user requests it), and call `link_pull_request` with the full PR URL if created/updated outside `pull_request_create`.
+   - Write a crisp PR description: objective, key changes, verification evidence (`$prove` / `$blast-radius`), and council/review summary.
+3. **Monitor CI and review feedback (Babysit PR).**
+   - Use `watch_pull_request` to wait reactively on checks and reviews—never `sleep`, poll loops, or `gh --watch`.
+   - When CI fails, inspect logs with `ci_logs`. Optionally route the `mechanical` step via `route.mjs` to classify bulky CI logs into root causes vs flakes.
+   - For flaky infrastructure failures, rerun with `ci_rerun` (max 2 reruns before reporting).
+   - For genuine code/test failures or substantive review comments:
+     - Make the smallest sufficient fix within scope (stop immediately if review changes start expanding PR scope meaningfully).
+     - Re-run affected local checks, push, and resume watching.
+     - Bound automated CI/review fix cycles to **3 rounds**; stop and report if still failing.
+4. **Clean handback.**
+   - Before handing back to the user, call `unwatch_pull_request` on any watched PR (unless the user explicitly asked to keep babysitting).
+   - In `full-stop` (default): report PR URL, head SHA, CI status, resolved/open review threads, and ask for explicit merge confirmation.
+   - In `full-send`: merge only when all required checks and reviews are green and no blocking comments remain, then report the merge commit/status.

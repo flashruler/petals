@@ -1,0 +1,4 @@
+interface:
+  display_name: "Flow"
+  short_description: "Multi-provider workflow: study, shape-spec, ship-plan, verify and council"
+  default_prompt: "Use $flow to investigate this issue, shape a spec and implement it after my approval."

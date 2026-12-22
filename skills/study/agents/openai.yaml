@@ -1,0 +1,4 @@
+interface:
+  display_name: "Study"
+  short_description: "Trace causes, check risks and find reusable patterns"
+  default_prompt: "Use $study to investigate this issue without changing files."

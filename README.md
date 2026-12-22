@@ -1,66 +1,110 @@
-# petals
+# Petals
 
-Petals is a local web app that sends an issue through a T3 Code workflow: Source → Study → Spec (two approval gates) → Ship → Done.
+Petals is a multi-model engineering workflow for [T3 Code](https://t3.codes), written as agent skills. It takes an issue from investigation to reviewed code using Claude, Codex and Gemini, and waits for your approval twice before any code is written.
 
-## Requirements and setup
+This is v2. It replaces the v1 web app, which is still in the git history at commit `7daa6cb`.
 
-- Node.js 22.13 or newer and pnpm.
-- `better-sqlite3` uses a native Node addon. Install normally with `pnpm install`; pnpm 10 may report ignored build scripts. If SQLite cannot load and `better-sqlite3` is listed, use `pnpm approve-builds` to allow that package and rerun `pnpm install`. A compatible prebuilt binary may avoid compiling; source builds need Python, `make`, and a C/C++ compiler toolchain for node-gyp.
-- For live runs, keep the T3 Code desktop app running and make sure `~/.t3/bin/t3` is available.
+## How it works
 
-```sh
-pnpm install
-pnpm dev
+```
+study → shape-spec → [you approve outline] → [you approve full spec] → ship-plan → council
 ```
 
-Open <http://localhost:5173>. Vite serves the UI on port 5173 and proxies `/api` to the petals server on port 4000. The server binds to `127.0.0.1` only. SQLite data is stored at `~/.petals/petals.sqlite` by default; set `PETALS_DB=/path/to/petals.sqlite` to use another file.
+1. **Study** investigates the issue without changing files.
+2. **Shape spec** turns the findings into a plan. You approve the outline, then the full spec.
+3. **Ship plan** implements each step. A different model family reviews and verifies it, with at most three rounds per step.
+4. **Council** is the final blind review by two or three models, with at most two rounds.
 
-## Fake runtime
+Petals never pushes, opens a PR or merges on its own. Ask for `deliver` when you want a PR.
 
-Try the UI and approval flow without T3:
+## Usage
 
-```sh
-PETALS_RUNTIME=fake pnpm dev
+Use `/petals` in Claude and `$petals` in Codex or Gemini:
+
+```
+$petals fix the login redirect loop
+$petals critical move sessions to the new auth table
 ```
 
-The fake runtime provides one project named **Petals fake project** and returns scripted Study, Spec, and Ship results. To exercise the failed-turn UI, run `PETALS_RUNTIME=fake PETALS_FAKE_BAD_TURN=1 pnpm dev`; Study then ends without a valid `petals` result block. Fake mode does not mint a T3 token.
+Petals picks a tier itself unless you name one:
 
-`PETALS_FAKE_PAUSE_AFTER_RECEIPT=1` is a server-test hook that holds an accepted Spec delivery while shutdown/restart recovery is exercised; it is not a normal fake-development mode.
+| Tier | For | Council seats |
+| --- | --- | --- |
+| `quick` | Small, local changes | 2 |
+| `standard` | Typical features and fixes | 2 |
+| `complex` | Shared refactors, cross-layer bugs | 3 |
+| `critical` | Auth, migrations, concurrency | 3, plus escalation when risk warrants it |
 
-## Live T3 runs
+## Skills
 
-In T3 mode (the default), `pnpm dev` starts Petals and prints a T3 sign-in URL. Open it, choose **Full access**, and approve Petals. Full access lets Petals start T3 threads without repeated tool or command approval prompts; Petals still pauses at its two Spec approval gates. The OAuth bearer is kept in memory only. T3 does not issue a refresh token, so restarting Petals or letting the session expire requires approving the sign-in again.
+`petals` is an alias for `flow`, which runs the others. Each one also works on its own.
 
-To use the legacy CLI-issued, approval-required session instead:
+| Skill | Purpose |
+| --- | --- |
+| [`petals`](skills/petals/SKILL.md) | Entry point |
+| [`flow`](skills/flow/SKILL.md) | Phases, tiers and approval gates |
+| [`study`](skills/study/SKILL.md) | Read-only investigation |
+| [`shape-spec`](skills/shape-spec/SKILL.md) | Planning and approvals |
+| [`ship-plan`](skills/ship-plan/SKILL.md) | Implementation, step review and verification |
+| [`arena`](skills/arena/SKILL.md) | Compare competing designs |
+| [`prove`](skills/prove/SKILL.md) | Show that a change really works |
+| [`blast-radius`](skills/blast-radius/SKILL.md) | Check what else a change affects |
+| [`council`](skills/council/SKILL.md) | Final multi-model review |
+| [`deliver`](skills/deliver/SKILL.md) | Open a PR and watch CI |
+| [`reflect`](skills/reflect/SKILL.md) | Capture lessons from a run |
+| [`spec`](skills/spec/SKILL.md) | Old name for `shape-spec` |
+
+Shared rules: [routing](skills/flow/ROUTING.md), [delegation](skills/flow/references/delegation.md), [review and YAGNI](skills/flow/references/review.md), [verification](skills/flow/references/verification.md), [spec format](skills/shape-spec/references/spec-format.md).
+
+## Install
+
+You need the T3 Code desktop app, Node.js 22 or newer, and the Claude, Codex and Gemini (Antigravity) providers signed in.
+
+The skills refer to each other as `~/.codex/skills/...`, so they must be available there. From the root of this repo:
 
 ```sh
-PETALS_T3_AUTH=cli pnpm dev
+mkdir -p ~/.codex/skills ~/.claude/skills
+for skill in "$PWD"/skills/*; do
+  name=$(basename "$skill")
+  for dir in ~/.codex/skills ~/.claude/skills; do
+    if [ -e "$dir/$name" ] || [ -L "$dir/$name" ]; then
+      echo "skipped $dir/$name (already exists)"
+    else
+      ln -s "$skill" "$dir/$name"
+    fi
+  done
+done
 ```
 
-This mode asks T3 to approve gated tool requests as before. Neither mode stores a T3 credential in SQLite or a file.
+These are links, so keep the clone where it is. If Claude uses another config directory, link into its `skills` folder instead.
 
-### Disposable runtime-check project
+**Gemini:** add this entry to `~/.gemini/config/skills.json`:
 
-Use a disposable, committed project and a running T3 Code app for a real run:
+```json
+{
+  "entries": [
+    {
+      "path": "~/.codex/skills",
+      "include_only": ["petals", "flow", "study", "shape-spec", "spec", "ship-plan", "arena", "council", "prove", "blast-radius", "deliver", "reflect"]
+    }
+  ]
+}
+```
+
+**Claude (optional):** to stop Claude starting a skill without being asked, add it to `skillOverrides` in `settings.json`, for example `"skillOverrides": { "petals": "user-invocable-only" }`.
+
+Start a new thread afterwards so the skills load.
+
+## Configure models
+
+Models, accounts, tiers and quota limits all live in [`flow.config.json`](skills/flow/flow.config.json). The provider `id`s must match your T3 Code provider instances. To upgrade a model, change its entry under `models`.
+
+After an edit:
 
 ```sh
-mkdir -p /tmp/petals-sandbox
-cd /tmp/petals-sandbox
-git init -b main
-printf '# Petals sandbox\n' > README.md
-printf '{"name":"petals-sandbox","private":true,"type":"module"}\n' > package.json
-git add README.md package.json
-git -c user.name='Petals Sandbox' -c user.email='petals@example.invalid' commit -m 'Initialize sandbox'
-~/.t3/bin/t3 project add /tmp/petals-sandbox
+node skills/flow/scripts/route.mjs --validate
+node skills/flow/scripts/route.mjs --summary
+node --test skills/flow/scripts/route.test.mjs
 ```
 
-From the petals repository, run `pnpm dev`, open <http://localhost:5173>, submit a small issue against `petals-sandbox`, then approve the two Spec gates in the run view. Confirm the run links to a T3 thread on a `feat/petals-…` worktree branch and reaches Done. Use this disposable project for runtime checks because Ship can edit and commit files in its worktree.
-
-## Architecture
-
-- **HTTP and UI:** the React/Vite app uses the Hono API and SSE event stream. The API accepts manual issues, lists local T3 projects, and serves run state and approval actions. There is no user authentication; keep the services on loopback.
-- **Ports:** the engine depends on an `IssueSource`, an `AgentRuntime`, an `EventStore`, and a clock. The server selects either the T3 adapter or the fake runtime; all T3 calls live under `apps/server/src/t3/`.
-- **Event log and recovery:** SQLite stores issues, runs, and append-only events; the engine rebuilds run state and resumes incomplete runs. A pending T3 tool or question request stays in T3 for a person to resolve; Petals neither answers nor cancels it. An ambiguous delivery is a separate **Needs you in T3** case and is retried only during reconciliation on server startup. Because default OAuth has no refresh token, approve the sign-in again after a restart before that recovery can run. Shutdown detaches the local wait without cancelling T3 work.
-- **Pipelines as data:** the built-in `flow` pipeline defines stages, actions, prompts, approval gates, and Ship model configuration. Custom pipelines should use globally unique action IDs; the engine currently resolves some actions by ID across stages.
-
-If the local MVP needs to grow, a Jira intake adapter can implement `IssueSource`, a Postgres-backed event store can implement `EventStore`, and auth middleware can guard the API. Those are extension points only; they are not included in this local-only app.
+Before each delegation, [`route.mjs`](skills/flow/scripts/route.mjs) reads your remaining quota from the local T3 app and picks an account. Accounts with 15% or less left get no new work.

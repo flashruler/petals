@@ -1,0 +1,4 @@
+interface:
+  display_name: "Shape Spec"
+  short_description: "Shape significant work into an executable spec"
+  default_prompt: "Use $shape-spec to shape and plan this work:"

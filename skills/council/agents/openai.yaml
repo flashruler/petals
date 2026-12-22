@@ -1,0 +1,4 @@
+interface:
+  display_name: "Council"
+  short_description: "Run blind multi-provider final review across configured council seats"
+  default_prompt: "Use $council to run an independent multi-provider review on the current changes."

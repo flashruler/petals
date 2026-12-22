@@ -1,0 +1,4 @@
+interface:
+  display_name: "Prove"
+  short_description: "Demonstrate completed behavior through direct execution evidence"
+  default_prompt: "Use $prove to directly verify that this change works with concrete evidence."

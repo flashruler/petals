@@ -7,13 +7,84 @@ This is v2. It replaces the v1 web app, which is still in the git history at com
 ## How it works
 
 ```
-study → shape-spec → [you approve outline] → [you approve full spec] → ship-plan → council
+                      $petals
+                         │
+                 NEON ORCHESTRATOR
+                         │
+                 Assess complexity
+                         │
+              ┌──────────┴──────────┐
+              │       /study        │
+              │                     │
+              │  Hydrogen · Haiku   │
+              │  Luna · Opus · Sol  │
+              └──────────┬──────────┘
+                         │
+                  Neon synthesis
+                         │
+              ┌──────────┴──────────┐
+              │     /shape-spec     │
+              │                     │
+              │   Arena if needed   │
+              │  Neon · Opus · Sol  │
+              └──────────┬──────────┘
+                         │
+                ◆ Outline approval
+                         │
+                ◆ Full spec approval
+                         │
+              ┌──────────┴──────────┐
+              │     /ship-plan      │
+              │                     │
+              │  Implement          │
+              │  Verify             │◄──┐
+              │  Review             │   │
+              │  Resolve findings ──┼───┘
+              └──────────┬──────────┘
+                         │
+                   Final council
+                 Neon · Opus · Sol
+                         │
+                Astra if escalated
+                         │
+                     APPROVED
+                         │
+                 Optional delivery
 ```
+
+This shows the full set of models. Smaller tiers use fewer of them, and the names follow the current [model config](skills/flow/flow.config.json).
 
 1. **Study** investigates the issue without changing files.
 2. **Shape spec** turns the findings into a plan. You approve the outline, then the full spec.
 3. **Ship plan** implements each step. A different model family reviews and verifies it, with at most three rounds per step.
 4. **Council** is the final blind review by two or three models, with at most two rounds.
+
+### Parallel execution
+
+Independent tasks with separate files and checks can run at the same time. For example:
+
+```
+             Approved specification
+                       │
+                Baseline checks
+                       │
+        ┌──────────────┼──────────────┐
+        │              │              │
+      Opus          Sonnet        Hydrogen
+  Domain logic    UI changes    Test fixtures
+        │              │              │
+   Step review    Step review    Step review
+        │              │              │
+        └──────────────┼──────────────┘
+                       │
+              Integration checks
+                       │
+                 Final council
+```
+
+Tasks that share files, state or dependencies run one after another.
+
+### Delivery
 
 Petals never pushes, opens a PR or merges on its own. Ask for `deliver` when you want a PR.
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Deliver"
+  short_description: "Open PR, monitor CI and resolve feedback with explicit merge gates"
+  default_prompt: "Use $deliver to prepare a PR and monitor CI without merging."

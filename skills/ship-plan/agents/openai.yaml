@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ship Plan"
+  short_description: "Task-routed execution, 3-round bounded steps, verification and council"
+  default_prompt: "Use $ship-plan to implement the approved spec in this thread."

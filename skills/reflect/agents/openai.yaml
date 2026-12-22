@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reflect"
+  short_description: "Capture lessons, routing benchmarks and durable workflow improvements"
+  default_prompt: "Use $reflect to review this workflow run and recommend concrete improvements."

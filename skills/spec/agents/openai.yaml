@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spec"
+  short_description: "Use Shape Spec under its previous name"
+  default_prompt: "Use $spec to prepare a plan for review."

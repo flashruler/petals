@@ -1,0 +1,4 @@
+interface:
+  display_name: "Arena"
+  short_description: "Compare competing multi-provider designs and synthesize the best approach"
+  default_prompt: "Use $arena to generate and compare competing designs for this problem:"

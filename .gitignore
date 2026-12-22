@@ -1,9 +1,1 @@
-node_modules
-*.log
 .DS_Store
-.env
-*.sqlite
-*.sqlite-*
-dist
-coverage
-*.tsbuildinfo

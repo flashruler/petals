@@ -1,0 +1,4 @@
+interface:
+  display_name: "Petals"
+  short_description: "Multi-provider workflow (Petals V2 / Flow): study, shape-spec, ship-plan, verify and council"
+  default_prompt: "Use $petals to investigate this issue, shape a spec and implement it after my approval."

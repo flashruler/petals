@@ -23,6 +23,7 @@ Every child brief must include:
   3. Checks run and observed outcomes
   4. Supporting evidence (keep raw bulk logs with the worker)
   5. Remaining uncertainties or unverified paths
+  6. Decisions made that the spec or brief did not settle, with the alternative passed over
 
 ## Effort option mapping
 

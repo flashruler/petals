@@ -1,5 +1,7 @@
 # Petals
 
+**Petals does the work. You own the result.**
+
 Petals is a multi-model engineering workflow for [T3 Code](https://t3.codes), written as agent skills. It takes an issue from investigation to reviewed code using Claude, Codex and Gemini, and waits for your approval twice before any code is written.
 
 This is v2. It replaces the v1 web app, which is still in the git history at commit `7daa6cb`.
@@ -49,6 +51,8 @@ This is v2. It replaces the v1 web app, which is still in the git history at com
                          │
                      APPROVED
                          │
+                  Owner's brief
+                         │
                  Optional delivery
 ```
 
@@ -58,6 +62,7 @@ This shows the full set of models. Smaller tiers use fewer of them, and the name
 2. **Shape spec** turns the findings into a plan. You approve the outline, then the full spec.
 3. **Ship plan** implements each step. A different model family reviews and verifies it, with at most three rounds per step.
 4. **Council** is the final blind review by two or three models, with at most two rounds.
+5. **Owner's brief** tells you what changed, what departed from your spec, which decisions the models made without you, what could break, what wasn't verified and which code to read yourself.
 
 ### Parallel execution
 

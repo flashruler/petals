@@ -23,7 +23,7 @@ Applies only when you are the top-level Claude thread. Codex and Gemini parents,
 1. Resolve the plan, check `orchestrator_capabilities`, and complete any required Git worktree setup in this thread. A worktree continuation must read this skill and retain the plan, complexity profile, routing mode, and user notes.
 2. Resolve the orchestrator with `node ~/.codex/skills/flow/scripts/route.mjs <inheritedProviderInstanceId> <mode> --role orchestrator [--tier deep]` (`--tier deep` for the `critical` profile, or honor an explicit user override).
 3. Start one `delegate_task` with `isolation: "shared"`, inherited permissions, and the exact `providerInstanceId`, `model`, and `options` returned. Supply the full approved draft or accessible path, complexity profile, routing mode, user notes, and relevant context. State that it is the orchestrator child and may delegate; instruct it to read this skill, run its routed T3 subagents, perform independent verification and bounded final `$council`, and report all named votes and the overall decision.
-4. Leave execution, the progress ledger, step reviews, verification, and council to that child. Follow the returned `next` instruction and relay the result. Never launch a relay thread or switch this thread's model.
+4. Leave execution, the progress ledger, step reviews, verification, and council to that child. Follow the returned `next` instruction and relay the result, including the full owner's brief. Never launch a relay thread or switch this thread's model.
 
 If nested delegation is unavailable or no route is returned, report the limitation and direct the user to run `$ship-plan` in a T3 thread using the configured orchestrator model. Do not implement locally or duplicate an active run.
 
@@ -31,7 +31,7 @@ If nested delegation is unavailable or no route is returned, report the limitati
 
 1. **Verify capabilities.** Call `orchestrator_capabilities` once per thread (or reuse it). Confirm the active parent and verify each routed `model` and `options` before dispatch. If a required step has no authorized eligible route, identify it and pause. Never rotate accounts after dispatch or silently substitute models.
 2. **Worktree safety (Git only).** Use a linked worktree on a named branch outside `master`, `main`, `prod`, `production`, `uat`, `staging`, and `dev`. From the main checkout, use `t3_worktree_handoff` last in the turn with a fresh `feat/`, `fix/`, or `chore/` branch, current local `HEAD` as `baseRef`, `startFromOrigin: false`, and a `continuationPrompt` preserving the routing mode, `inheritedProviderInstanceId`, complexity profile, approved plan, and user notes, with instructions to verify the parent on resume, read `~/.codex/skills/ship-plan/SKILL.md`, and resume execution. Flag any required uncommitted inputs that would be left behind. Stop on an unsafe attached branch. Skip worktree setup outside Git.
-3. **Progress ledger.** Record starting `HEAD` and pre-existing edits. Maintain a short ledger in the worktree's Git directory (`ship-plan-progress.md`), or in conversation outside Git, tracking: plan identity, complexity profile, routing mode, starting `HEAD`, baseline evidence, step, round, pending phase, dispatched task IDs + models/accounts, review findings, verification outcomes, and final council verdicts. Update on every dispatch and completion. Resume from the pending phase without duplicating active tasks or reusing another plan's approvals.
+3. **Progress ledger.** Record starting `HEAD` and pre-existing edits. Maintain a short ledger in the worktree's Git directory (`ship-plan-progress.md`), or in conversation outside Git, tracking: plan identity, complexity profile, routing mode, starting `HEAD`, baseline evidence, step, round, pending phase, dispatched task IDs + models/accounts, unapproved decisions and spec departures, review findings, verification outcomes, and final council verdicts. Update on every dispatch and completion. Resume from the pending phase without duplicating active tasks or reusing another plan's approvals.
 4. **Checkout drift check.** Before the first edit and on resume, compare the approved plan and study evidence against the actual checkout. If an outcome already exists, verify and report without manufacturing churn. Adapt incidental path changes; pause only affected work if a changed premise invalidates scope, safety, or acceptance criteria. Recheck affected results after outside changes and invalidate stale approvals.
 
 ## Per-task model routing
@@ -59,7 +59,7 @@ Include documentation, baseline, and verification tasks when listed. Start only 
 
 For every implementation brief, embed the YAGNI & Subtraction rules from `~/.codex/skills/flow/references/review.md` and follow `~/.codex/skills/flow/references/delegation.md`.
 
-1. **Round 1 — Implement.** Delegate implementation with step/round numbers, owned files, required checks, and approved acceptance criteria. Implement and verify the full step in Round 1, including edge cases. Require a compact handoff (changed files, checks and outcomes, supporting evidence, uncertainties). A justified no-change result is valid—never manufacture churn.
+1. **Round 1 — Implement.** Delegate implementation with step/round numbers, owned files, required checks, and approved acceptance criteria. Implement and verify the full step in Round 1, including edge cases. Require a compact handoff (changed files, checks and outcomes, decisions the spec did not settle, supporting evidence, uncertainties). A justified no-change result is valid—never manufacture churn.
 2. **Independent step review + verification.** Once implementation completes and workspace edits are idle:
    - Dispatch `step_reviewer` (`role: "review"`, read-only, independent of implementer family) to inspect the actual workspace against acceptance criteria, regressions, and subtraction opportunities, returning `APPROVE` or `REQUEST CHANGES` with `path:line` evidence.
    - For behavioral steps where required by the profile (`standard`+, or `quick` when applicable), dispatch `verifier` (`role: "test"`, independent of implementer family) concurrently or immediately after to execute `$prove` and, where relevant, `$blast-radius` checks. (For read-only checks on the unchanged workspace, `step_reviewer` and `verifier` may run concurrently.)
@@ -85,4 +85,17 @@ Once all steps pass and integrated verification succeeds, **freeze edits** and r
 - Fill the parent's matching seat directly (recording its verdict before inspecting delegated verdicts); delegate every remaining seat read-only with blind voting via `route.mjs`.
 - Report **APPROVED** when every step passed, required verification succeeded, and all required council seats return `APPROVE` on the exact same unchanged result. Follow `$council`'s **max 2-round cap** (Round 1 full blind review → Round 2 scoped re-verification only) and **2-of-3 split triage**: never auto-loop past Round 2, and never auto-patch contrived P2 edge cases or add out-of-scope machinery when 2 independent families already approved—surface those directly to the user for a decision. Any subsequent edit invalidates Round 1 approvals and requires scoped Round 2 verification.
 
-Summarize: complexity profile, step counts and models/accounts used, verification evidence (`$prove` / `$blast-radius`), every named council verdict, blockers (if any), and overall decision. Approval alone does not authorize pushing, opening a PR, merging, or deploying (use `$deliver` only if requested).
+## Owner's brief
+
+The user owns the result, so end every run with this brief, including blocked or rejected runs. Write it in plain English for someone who has not read the code. Build it from the ledger and the actual diff, not from memory. Keep all six headings; write "None" where nothing applies.
+
+1. **What changed:** the behavior that is different now.
+2. **Departures from the approved spec:** what differs and why.
+3. **Decisions made without you:** choices the spec did not settle, the alternative passed over, and how hard each is to reverse.
+4. **Most likely to break:** the realistic failure, and how the user would notice it.
+5. **Not verified:** every gap in the evidence.
+6. **Read this yourself:** the few `path:line` locations most worth the user's attention, and why.
+
+Never use council approval as a reason to shorten or soften the brief.
+
+After the brief, summarize: complexity profile, step counts and models/accounts used, verification evidence (`$prove` / `$blast-radius`), every named council verdict, blockers (if any), and overall decision. Approval alone does not authorize pushing, opening a PR, merging, or deploying (use `$deliver` only if requested).

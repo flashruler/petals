@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { route, resolveRole, capacityBand, validateConfig, summarizeConfig, FLOW_CONFIG } from './route.mjs'
+import { route, routeWithRefresh, resolveRole, capacityBand, validateConfig, summarizeConfig, FLOW_CONFIG } from './route.mjs'
 
 const now = Date.now()
 
@@ -200,7 +200,7 @@ test('role resolution maps provider options, respects independence and handles c
 
   const rev = resolveRole(res, 'step_reviewer', { excludeFamilies: ['claude'] })
   assert.equal(rev.providerInstanceId, 'codex')
-  assert.equal(rev.model, 'gpt-6.2-sol')
+  assert.equal(rev.model, 'gpt-6.3-astra')
   assert.deepEqual(rev.options, { reasoningEffort: 'medium' })
   assert.equal(rev.fallbackUsed, false)
 
@@ -283,4 +283,227 @@ test('validateConfig rejects broken model alias or unknown profile step', () => 
   const badProfile = structuredClone(FLOW_CONFIG)
   badProfile.profiles.tiers.quick.council.seats.push('ghost_seat')
   assert.throws(() => validateConfig(badProfile), /unknown step/)
+})
+
+test('stale, expired-window, and missing snapshots surface refresh diagnostics without bypassing fail-closed safety', () => {
+  const staleWork = row('codex', 90, 80)
+  staleWork.usageLimits.checkedAt = new Date(now - 25 * 60000).toISOString()
+  const stalePersonal = row('codex_personal', 95, 70)
+  stalePersonal.usageLimits.checkedAt = new Date(now - 30 * 60000).toISOString()
+
+  const staleRes = route(
+    [staleWork, stalePersonal, row('claudeAgent', 85, 85), antigravityRow(90, 90)],
+    'antigravity',
+    'auto',
+    now,
+    { role: 'council_correctness' },
+  )
+  assert.equal(staleRes.targets.codex, null)
+  assert.equal(staleRes.needsRefresh, true)
+  assert.deepEqual(staleRes.refreshableFamilies, ['codex'])
+  assert.equal(staleRes.accounts.codex.skip, 'stale')
+  assert.equal(staleRes.accounts.codex.ageMinutes, 25)
+  assert.match(staleRes.resolved.unavailableReason, /gpt-6\.3-astra:family-unavailable \(stale\)/)
+
+  // Stale unrelated family does not trigger needsRefresh for a role that does not use it
+  const unrelatedStale = route(
+    [staleWork, stalePersonal, row('claudeAgent', 85, 85), antigravityRow(90, 90)],
+    'antigravity',
+    'auto',
+    now,
+    { role: 'council_lead' },
+  )
+  assert.equal(unrelatedStale.resolved.providerInstanceId, 'antigravity')
+  assert.equal(unrelatedStale.needsRefresh, undefined)
+
+  // Expired window and missing snapshot on healthy authenticated providers are marked refreshable
+  const expiredCodex = row('codex', 90, 80)
+  expiredCodex.usageLimits.windows[0].resetsAt = new Date(now - 1000).toISOString()
+  const missingSnap = row('codex_personal', 90, 80)
+  delete missingSnap.usageLimits
+  const expRes = route([expiredCodex, missingSnap, antigravityRow(90, 90)], 'antigravity', 'auto', now, {
+    role: 'council_correctness',
+  })
+  assert.equal(expRes.targets.codex, null)
+  assert.equal(expRes.needsRefresh, true)
+  assert.equal(expRes.accounts.codex.skip, 'expired window')
+  assert.equal(expRes.accounts.codex_personal.skip, 'missing snapshot')
+
+  // Out-of-scope stale instance does not request refresh in scoped mode
+  const scopedRes = route([row('codex', 80, 80), stalePersonal, antigravityRow(90, 90)], 'codex', 'work-only', now, {
+    role: 'council_correctness',
+  })
+  assert.equal(scopedRes.targets.codex, 'codex')
+  assert.equal(scopedRes.needsRefresh, undefined)
+})
+
+test('routeWithRefresh auto-refreshes once on stale snapshot and recovers council_correctness', async () => {
+  const staleWork = row('codex', 96, 41)
+  staleWork.usageLimits.checkedAt = new Date(now - 25 * 60000).toISOString()
+  const stalePersonal = row('codex_personal', 100, 40)
+  stalePersonal.usageLimits.checkedAt = new Date(now - 25 * 60000).toISOString()
+  const freshRows = [row('codex', 96, 41), row('codex_personal', 100, 40), antigravityRow(80, 40)]
+
+  let fetches = 0
+  let refreshes = 0
+  const recovered = await routeWithRefresh(
+    'antigravity',
+    'auto',
+    { role: 'council_correctness' },
+    FLOW_CONFIG,
+    {
+      now: () => now,
+      fetchProviders: async () => (++fetches === 1 ? [staleWork, stalePersonal, antigravityRow(80, 40)] : freshRows),
+      refreshProviders: async () => { refreshes++; return true },
+    },
+  )
+  assert.equal(fetches, 2)
+  assert.equal(refreshes, 1)
+  assert.equal(recovered.refreshed, true)
+  assert.equal(recovered.needsRefresh, undefined)
+  assert.equal(recovered.resolved.providerInstanceId, 'codex')
+  assert.equal(recovered.resolved.model, 'gpt-6.3-astra')
+
+  // Never loops past 1 refresh if snapshot stays stale
+  let stuckRefreshes = 0
+  const stillStale = await routeWithRefresh(
+    'antigravity',
+    'auto',
+    { role: 'council_correctness' },
+    FLOW_CONFIG,
+    {
+      now: () => now,
+      fetchProviders: async () => [staleWork, stalePersonal, antigravityRow(80, 40)],
+      refreshProviders: async () => { stuckRefreshes++; return true },
+    },
+  )
+  assert.equal(stuckRefreshes, 1)
+  assert.equal(stillStale.refreshed, true)
+  assert.equal(stillStale.needsRefresh, true)
+  assert.equal(stillStale.resolved.providerInstanceId, null)
+  assert.match(stillStale.refreshAction, /after automatic refresh/)
+
+  // Fresh snapshots skip refresh entirely
+  let skippedRefreshes = 0
+  const alreadyFresh = await routeWithRefresh(
+    'antigravity',
+    'auto',
+    { role: 'council_correctness' },
+    FLOW_CONFIG,
+    {
+      now: () => now,
+      fetchProviders: async () => freshRows,
+      refreshProviders: async () => { skippedRefreshes++; return true },
+    },
+  )
+  assert.equal(skippedRefreshes, 0)
+  assert.equal(alreadyFresh.refreshed, undefined)
+  assert.equal(alreadyFresh.resolved.providerInstanceId, 'codex')
+
+  // Non-ACP environments (refresh returns false) stay graceful and instruct MCP refresh
+  const noAuto = await routeWithRefresh(
+    'antigravity',
+    'auto',
+    { role: 'council_correctness' },
+    FLOW_CONFIG,
+    {
+      now: () => now,
+      fetchProviders: async () => [staleWork, stalePersonal, antigravityRow(80, 40)],
+      refreshProviders: async () => false,
+    },
+  )
+  assert.equal(noAuto.refreshed, undefined)
+  assert.equal(noAuto.needsRefresh, true)
+  assert.match(noAuto.refreshAction, /orchestrator_capabilities\(\{ refresh: true \}\)/)
+})
+
+test('step_reviewer and challenger reach gemini as the third family', () => {
+  const reviewer = route(
+    [row('codex'), row('codex_personal'), row('claudeAgent', 10, 10), antigravityRow()],
+    'antigravity', 'auto', now, { role: 'step_reviewer', excludeFamilies: ['codex'] },
+  ).resolved
+  assert.equal(reviewer.providerInstanceId, 'antigravity')
+  assert.equal(reviewer.model, 'gemini-4-neon')
+  assert.deepEqual(reviewer.options, { thought_level: 'high' })
+
+  const challenger = route(
+    [row('codex'), row('claudeAgent'), antigravityRow()],
+    'claudeAgent', 'auto', now, { role: 'challenger', excludeFamilies: ['claude', 'codex'] },
+  ).resolved
+  assert.equal(challenger.providerInstanceId, 'antigravity')
+  assert.equal(challenger.model, 'gemini-4-neon')
+})
+
+test('critical implementation and scoped orchestration fall back while council seats never do', () => {
+  const rows = [row('codex'), row('claudeAgent', 10, 10), row('claudeAgent_claude_work', 10, 10), antigravityRow()]
+  const res = route(rows, 'antigravity', 'auto', now)
+  assert.equal(resolveRole(res, 'implementer_critical').model, 'gpt-6.3-astra')
+  assert.equal(resolveRole(res, 'orchestrator').providerInstanceId, 'antigravity')
+  assert.equal(resolveRole(res, 'council_quality').providerInstanceId, null)
+
+  const scoped = route([row('codex', 10, 10), row('claudeAgent_claude_work'), antigravityRow()], 'claudeAgent_claude_work', 'work-only', now)
+  assert.equal(resolveRole(scoped, 'orchestrator').providerInstanceId, 'claudeAgent_claude_work')
+  assert.equal(resolveRole(scoped, 'council_lead').providerInstanceId, null)
+})
+
+test('needsRefresh fires for a role only when a refresh could improve its route', () => {
+  const stale = p => {
+    p.usageLimits.checkedAt = new Date(now - 25 * 60000).toISOString()
+    return p
+  }
+  const run = (rows, role, excludeFamilies) => route(rows, 'antigravity', 'auto', now, { role, excludeFamilies })
+
+  // Fresh primary: neither a stale fallback family nor a stale sibling account matters.
+  const fresh = run(
+    [row('codex'), stale(row('codex_personal')), stale(row('claudeAgent')), antigravityRow()], 'step_reviewer')
+  assert.equal(fresh.resolved.providerInstanceId, 'codex')
+  assert.equal(fresh.needsRefresh, undefined)
+  assert.deepEqual(Object.keys(fresh.refreshReasons).sort(), ['claude', 'codex'])
+  assert.equal(run([row('codex', 45, 45), stale(row('codex_personal'))], 'step_reviewer').needsRefresh, undefined)
+
+  // Stale primary: fires on fallback, and names only the skipped higher-priority family.
+  const fellBack = run([stale(row('codex')), row('claudeAgent'), stale(antigravityRow())], 'step_reviewer')
+  assert.equal(fellBack.resolved.providerInstanceId, 'claudeAgent')
+  assert.equal(fellBack.needsRefresh, true)
+  assert.deepEqual(fellBack.refreshableFamilies, ['codex'])
+
+  // A stale but excluded primary cannot be improved by a refresh.
+  assert.equal(run([stale(row('codex')), row('claudeAgent')], 'step_reviewer', ['codex']).needsRefresh, undefined)
+
+  // No route: any stale non-excluded candidate fires.
+  const none = run([stale(row('codex')), stale(antigravityRow())], 'step_reviewer', ['codex'])
+  assert.equal(none.resolved.providerInstanceId, null)
+  assert.deepEqual(none.refreshableFamilies, ['gemini'])
+
+  // Conserve: fires only for a stale sibling of the chosen family.
+  const conserve = run([row('codex', 25, 25), stale(row('codex_personal'))], 'step_reviewer')
+  assert.equal(conserve.resolved.providerInstanceId, 'codex')
+  assert.deepEqual(conserve.refreshableFamilies, ['codex'])
+  assert.equal(
+    run([row('codex', 25, 25), row('codex_personal', 10, 10), stale(row('claudeAgent'))], 'step_reviewer').needsRefresh,
+    undefined,
+  )
+
+  // Bare calls still report any stale family.
+  const bare = route([row('codex'), stale(row('codex_personal')), row('claudeAgent'), antigravityRow()], 'antigravity', 'auto', now)
+  assert.equal(bare.needsRefresh, true)
+  assert.deepEqual(bare.refreshableFamilies, ['codex'])
+})
+
+test('validateConfig rejects bad routing, orchestration and independence coverage', () => {
+  const rejects = (change, pattern) => {
+    const cfg = structuredClone(FLOW_CONFIG)
+    change(cfg)
+    assert.throws(() => validateConfig(cfg), pattern)
+  }
+  for (const key of ['default', 'deep']) {
+    rejects(c => { c.orchestration[key].model = 'ghost' }, /orchestration\..*unknown model alias "ghost"/)
+  }
+  rejects(c => { c.orchestration.overrides.codex.model = 'ghost' }, /orchestration\.overrides\.codex/)
+  rejects(c => { c.routing.conserveMaxInclusive = 15 }, /Invalid routing thresholds/)
+  rejects(c => { c.routing.efficientMaxInclusive = 100 }, /Invalid routing thresholds/)
+  rejects(c => { delete c.routing.reserveMaxInclusive }, /Invalid routing thresholds/)
+  rejects(c => { c.routing.maxSnapshotAgeMinutes = 0 }, /maxSnapshotAgeMinutes/)
+  rejects(c => { c.routing.accountSwitchDelta = -1 }, /accountSwitchDelta/)
+  rejects(c => { c.steps.step_reviewer.alternatives.pop() }, /"step_reviewer" requires independence but spans only 2/)
 })

@@ -22,7 +22,8 @@ Determine required seats from `profiles.tiers.<profile>.council.seats` in `flow.
 
 - Every reviewer reviews the **entire** change; primary lenses guide attention without restricting what any reviewer can flag.
 - If the active parent matches one of the seats, record the parent's own verdict **before** inspecting delegated verdicts. Delegate every remaining seat as a fresh read-only `delegate_task` (`role: "review"`) resolved via `route.mjs`.
-- If a required seat's provider family is unavailable (`route.mjs` returns `null`), **do not silently drop the vote or replace it with an already-represented family.** Report the quota/availability block and ask the user whether to pause or explicitly approve a reduced profile.
+- If `route.mjs` reports `needsRefresh: true` (stale, expired, or missing quota snapshot) and `refreshed` is not already `true`, call `orchestrator_capabilities({ refresh: true })` and re-run `route.mjs` once before treating the seat as unavailable.
+- If a required seat's provider family is still unavailable (`route.mjs` returns `null`), **do not silently drop the vote or replace it with an already-represented family.** Report the quota/availability block and ask the user whether to pause or explicitly approve a reduced profile.
 
 ## Voting rules
 
@@ -32,11 +33,11 @@ Determine required seats from `profiles.tiers.<profile>.council.seats` in `flow.
    - `APPROVE` (optional non-blocking notes allowed for P2 edge cases, minor polish, or speculative hardening)
    - `REQUEST CHANGES` (**strictly** for P0/P1 defects: broken core acceptance criterion under realistic usage, crash, data loss, unmitigated security/PHI exposure, or broken required check — citing `path:line` or execution evidence, impact, and smallest in-scope fix)
    Reject style nitpicking, contrived preconditions, scope creep outside the approved spec, and arbitrary score chasing.
-4. **Decision & 2-of-3 split handling.**
+4. **Decision & split handling.**
    - **APPROVED:** Every required seat returned `APPROVE` on the exact same unchanged result, and required verification evidence is present.
-   - **2-of-3 split (2 independent families `APPROVE`, 1 dissents):** Verify the lone finding directly against the P0/P1 bar in `~/.codex/skills/flow/references/review.md`.
+   - **Split with one dissent (2-of-3, or 1-of-2 in `quick`/`standard`):** Verify the lone finding directly against the P0/P1 bar in `~/.codex/skills/flow/references/review.md`.
      - If genuine P0/P1: fix the root cause cleanly (avoiding whack-a-mole patches across out-of-scope files) and proceed to **Round 2**.
-     - If P2 / contrived / requires out-of-scope scaffolding: **do not auto-edit or re-loop.** Stop and present the 2-of-3 approval plus the lone dissenting note to the user so they can accept as-is or explicitly request the extra hardening.
+     - If P2 / contrived / requires out-of-scope scaffolding: **do not auto-edit or re-loop.** Stop and present the split (2-of-3 or 1-of-2) plus the lone dissenting note to the user so they can accept as-is or explicitly request the extra hardening.
    - **Multi-seat dissent or missing vote:** Blocks approval. Never shop for a replacement vote to overturn dissent.
 5. **Round 2 — Scoped re-verification only (hard cap: 2 council rounds).**
    - After fixing substantiated Round 1 P0/P1 findings (and re-running affected verification), run Round 2 **scoped strictly to confirming that Round 1's blocking findings are fixed cleanly with no new regressions.**
@@ -46,7 +47,7 @@ Determine required seats from `profiles.tiers.<profile>.council.seats` in `flow.
 ## Output
 
 Present a clear council summary:
-- **Overall decision:** `APPROVED`, `2-OF-3 SPLIT (NEEDS DECISION)`, or `REQUEST CHANGES` (with revision / working-tree state reviewed)
+- **Overall decision:** `APPROVED`, `2-OF-3 SPLIT (NEEDS DECISION)`, `1-OF-2 SPLIT (NEEDS DECISION)`, or `REQUEST CHANGES` (with revision / working-tree state reviewed)
 - **Named votes table:** Seat, model/account, verdict, and concise summary
 - **Blocking findings** (grouped and deduplicated, with `path:line`, impact, and smallest fix)
 - **Non-blocking notes & subtraction opportunities**

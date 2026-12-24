@@ -40,7 +40,6 @@
     "lead_reasoning": { "family": "gemini", "id": "gemini-4-neon", "label": "Gemini Neon" },
     "fast_worker": { "family": "gemini", "id": "gemini-4-hydrogen", "label": "Gemini Hydrogen" },
     "senior_engineer": { "family": "claude", "id": "claude-opus-5-6", "label": "Claude Opus 5.6" },
-    "scoped_engineer": { "family": "claude", "id": "claude-sonnet-5-6", "label": "Claude Sonnet 5.6" },
     "fast_explorer": { "family": "claude", "id": "claude-haiku-5-5", "label": "Claude Haiku 5.5" },
     "correctness_reviewer": { "family": "codex", "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol" },
     "utility_worker": { "family": "codex", "id": "gpt-6-luna", "label": "GPT-6 Luna" },
@@ -61,7 +60,10 @@
       "taskRole": "general",
       "primary": { "model": "lead_reasoning", "effort": "high" },
       "deep": { "model": "lead_reasoning", "effort": "xhigh" },
-      "alternatives": []
+      "alternatives": [
+        { "model": "escalation_auditor", "effort": "high" },
+        { "model": "senior_engineer", "effort": "high" }
+      ]
     },
     "explorer": {
       "phase": "study",
@@ -102,16 +104,17 @@
       "taskRole": "research",
       "primary": { "model": "senior_engineer", "effort": "high" },
       "alternatives": [
-        { "model": "correctness_reviewer", "effort": "high" }
+        { "model": "escalation_auditor", "effort": "high" }
       ]
     },
     "challenger": {
       "phase": "study / shape-spec / arena",
       "description": "Challenge diagnoses, designs or assumptions with competing explanations.",
       "taskRole": "review",
-      "primary": { "model": "correctness_reviewer", "effort": "high" },
+      "primary": { "model": "escalation_auditor", "effort": "high" },
       "alternatives": [
         { "model": "senior_engineer", "effort": "high" },
+        { "model": "correctness_reviewer", "effort": "high" },
         { "model": "lead_reasoning", "effort": "high" }
       ]
     },
@@ -121,8 +124,8 @@
       "taskRole": "design",
       "primary": { "model": "senior_engineer", "effort": "high" },
       "alternatives": [
-        { "model": "lead_reasoning", "effort": "xhigh" },
-        { "model": "correctness_reviewer", "effort": "high" }
+        { "model": "escalation_auditor", "effort": "high" },
+        { "model": "lead_reasoning", "effort": "xhigh" }
       ]
     },
     "implementer_mechanical": {
@@ -143,26 +146,26 @@
       "routine": true,
       "primary": { "model": "fast_worker", "effort": "high" },
       "alternatives": [
-        { "model": "scoped_engineer", "effort": "medium" }
+        { "model": "correctness_reviewer", "effort": "high" }
       ]
     },
     "implementer_scoped": {
       "phase": "ship-plan",
       "description": "Well-defined component changes, migrations and scoped refactors.",
       "taskRole": "implementation",
-      "primary": { "model": "scoped_engineer", "effort": "medium" },
+      "primary": { "model": "senior_engineer", "effort": "low" },
       "alternatives": [
-        { "model": "fast_worker", "effort": "high" },
-        { "model": "senior_engineer", "effort": "medium" }
+        { "model": "escalation_auditor", "effort": "medium" },
+        { "model": "fast_worker", "effort": "high" }
       ]
     },
     "implementer_complex": {
       "phase": "ship-plan",
       "description": "Core business logic, multi-file refactors and non-trivial engineering.",
       "taskRole": "implementation",
-      "primary": { "model": "senior_engineer", "effort": "medium" },
+      "primary": { "model": "senior_engineer", "effort": "high" },
       "alternatives": [
-        { "model": "senior_engineer", "effort": "high" }
+        { "model": "escalation_auditor", "effort": "high" }
       ]
     },
     "implementer_critical": {
@@ -170,16 +173,19 @@
       "description": "High-risk architectural changes, auth, migrations and difficult cross-system fixes.",
       "taskRole": "implementation",
       "primary": { "model": "senior_engineer", "effort": "high" },
-      "alternatives": []
+      "alternatives": [
+        { "model": "escalation_auditor", "effort": "high" }
+      ]
     },
     "step_reviewer": {
       "phase": "ship-plan",
       "description": "Independent implementation step review for realistic correctness, regressions and acceptance criteria.",
       "taskRole": "review",
       "requiresIndependence": true,
-      "primary": { "model": "correctness_reviewer", "effort": "medium" },
+      "primary": { "model": "escalation_auditor", "effort": "medium" },
       "alternatives": [
-        { "model": "senior_engineer", "effort": "medium" },
+        { "model": "senior_engineer", "effort": "low" },
+        { "model": "correctness_reviewer", "effort": "high" },
         { "model": "lead_reasoning", "effort": "high" }
       ]
     },
@@ -187,6 +193,7 @@
       "phase": "ship-plan / prove / blast-radius",
       "description": "Independent behavioral verification ($prove) and downstream checks ($blast-radius).",
       "taskRole": "test",
+      "routine": true,
       "requiresIndependence": true,
       "primary": { "model": "fast_worker", "effort": "high" },
       "alternatives": [
@@ -212,7 +219,7 @@
       "phase": "council",
       "description": "Final council seat: realistic user-path correctness, behavioral regressions and unmitigated security/data-loss risks.",
       "taskRole": "review",
-      "primary": { "model": "correctness_reviewer", "effort": "high" },
+      "primary": { "model": "escalation_auditor", "effort": "high" },
       "alternatives": []
     },
     "escalation": {
@@ -220,7 +227,7 @@
       "description": "Reserved exceptional auditor for unresolved critical deadlocks or explicit user escalation.",
       "taskRole": "review",
       "strictNoFallback": true,
-      "primary": { "model": "escalation_auditor", "effort": "high" },
+      "primary": { "model": "escalation_auditor", "effort": "xhigh" },
       "alternatives": []
     }
   },
@@ -270,7 +277,7 @@
         "council": {
           "requiredApprovals": 2,
           "maxRounds": 2,
-          "seats": ["council_lead", "council_quality"],
+          "seats": ["council_lead", "council_correctness"],
           "escalation": "none"
         }
       },

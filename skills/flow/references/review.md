@@ -39,9 +39,9 @@ A blocking finding (`REQUEST CHANGES`) is strictly reserved for **P0/P1 defects*
   - **Round 1 (Full blind review):** Reviewers inspect the exact same starting-to-current state, approved spec, and verification evidence blindly—never seeing another reviewer's verdict before voting.
   - **Round 2 (Scoped re-verification only):** If substantiated P0/P1 findings required edits, re-verify *only* that Round 1's blocking findings were resolved cleanly and introduced no regressions. Reviewers are **explicitly forbidden** from opening fresh fishing expeditions for unrelated P2 edge cases on untouched paths.
   - **Hard stop after Round 2:** Never auto-loop into Round 3+. If dissent remains after Round 2, stop and hand the remaining findings and votes to the user.
-- **2-of-3 split triage:** When 2 independent families return `APPROVE` and 1 seat returns `REQUEST CHANGES`, verify the lone finding directly against the P0/P1 bar:
+- **Split triage (2-of-3, or 1-of-2 in `quick`/`standard`):** When exactly 1 seat returns `REQUEST CHANGES` and every other seat returns `APPROVE`, verify the lone finding directly against the P0/P1 bar:
   - If it is a genuine P0/P1 bug, fix the root cause (within approved scope) and run scoped Round 2.
-  - If it is a P2 / contrived precondition / out-of-scope hardening ask, **do not auto-implement or re-loop**—stop and present the 2-of-3 approval alongside the lone reviewer's note so the user can accept as-is or opt into the extra hardening.
+  - If it is a P2 / contrived precondition / out-of-scope hardening ask, **do not auto-implement or re-loop**—stop and present the split (`2-OF-3` or `1-OF-2 SPLIT (NEEDS DECISION)`) alongside the lone reviewer's note so the user can accept as-is or opt into the extra hardening.
 - **No vote shopping:** Never recruit a replacement reviewer to overturn dissent.
 - **Edit invalidation:** Any edit after Round 1 invalidates Round 1 approvals and requires scoped Round 2 verification (or full Round 1 only if the user authorizes a major scope change).
 

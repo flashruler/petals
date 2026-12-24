@@ -12,7 +12,7 @@ Orchestrate the end-to-end engineering workflow across all configured provider i
 Read and follow `~/.codex/skills/flow/ROUTING.md` and `~/.codex/skills/flow/flow.config.json` on start and resume.
 
 - **Orchestrator:** Keep orchestration fixed on `inheritedProviderInstanceId` (configured under `orchestration` in `flow.config.json`). Never move the parent to chase quota.
-- Call `orchestrator_capabilities` once per thread. Resolve every new delegation via `route.mjs <parent> <mode> --role <step_key>` before dispatch. Preserve routing mode (`auto`, `work-only`, `personal-only`), `inheritedProviderInstanceId`, and complexity profile in every handoff.
+- Call `orchestrator_capabilities` once per thread. Resolve every new delegation via `route.mjs <parent> <mode> --role <step_key>` before dispatch. If `route.mjs` returns `needsRefresh: true` (and `refreshed` is not already `true`), call `orchestrator_capabilities({ refresh: true })` and retry `route.mjs` once before treating a provider family as unavailable. Preserve routing mode (`auto`, `work-only`, `personal-only`), `inheritedProviderInstanceId`, and complexity profile in every handoff.
 - Run in the main conversation. Do not dispatch `$flow` itself as a child or create a relay thread. Resume at the pending question, approval, or task when the user replies. Honor pauses, cancellations, or narrowed scope immediately.
 
 ## Adaptive complexity classification
@@ -22,7 +22,7 @@ Classify the request at start using `profiles.tiers` in `~/.codex/skills/flow/fl
 | Profile | Typical scope | Investigation steps | Planning | Default implementer step | Verification | Final council seats |
 | --- | --- | --- | --- | --- | --- | --- |
 | `quick` | Localized change, copy/validation fix | Parent only | Direct | `implementer_routine` | As applicable | 2 seats (`council_lead`, `council_correctness`) |
-| `standard` | Typical feature or scoped fix | Selective (`explorer`, `code_locator`) | Selective interrogation | `implementer_scoped` | `$prove` required, `$blast-radius` selective | 2 seats (`council_lead`, `council_quality`) |
+| `standard` | Typical feature or scoped fix | Selective (`explorer`, `code_locator`) | Selective interrogation | `implementer_scoped` | `$prove` required, `$blast-radius` selective | 2 seats (`council_lead`, `council_correctness`) |
 | `complex` | Shared refactor, cross-layer bug, multi-consumer | Parallel (`explorer`, `code_locator`, `deep_investigator`, `challenger`) | Selective `$arena`, interrogation required | `implementer_complex` | `$prove` + `$blast-radius` required | 3 seats (`council_lead`, `council_quality`, `council_correctness`) |
 | `critical` | Auth, migrations, concurrency, high-risk architecture | Full parallel (+ `mechanical`) | `$arena` + interrogation required | `implementer_critical` | `$prove` + `$blast-radius` required | 3 seats + risk-based `escalation` |
 

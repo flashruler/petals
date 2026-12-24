@@ -180,7 +180,7 @@ After an edit:
 ```sh
 node skills/flow/scripts/route.mjs --validate
 node skills/flow/scripts/route.mjs --summary
-node --test skills/flow/scripts/route.test.mjs
+node --test skills/flow/scripts/*.test.mjs
 ```
 
 Before each delegation, [`route.mjs`](skills/flow/scripts/route.mjs) reads your remaining quota from the local T3 app and picks an account. Accounts with 15% or less left get no new work.

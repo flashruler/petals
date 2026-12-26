@@ -1,6 +1,6 @@
 ---
 name: ship-plan
-description: Execute an approved spec or implementation plan in T3 with config-driven task-routed implementation, up to three bounded rounds per step, independent behavioral verification and bounded final council approval. Use for $ship-plan or the execution phase of $flow.
+description: Execute an approved spec or implementation plan in T3 with config-driven task-routed implementation, up to three bounded rounds per step, independent behavioral verification, live consumer runtime validation and bounded final council approval. Use for $ship-plan or the execution phase of $flow.
 ---
 
 # Ship plan
@@ -10,6 +10,7 @@ Read and follow:
 - `~/.codex/skills/flow/flow.config.json`
 - `~/.codex/skills/flow/references/delegation.md`
 - `~/.codex/skills/flow/references/verification.md`
+- `~/.codex/skills/flow/references/validation.md`
 - `~/.codex/skills/flow/references/review.md`
 
 Keep orchestration fixed on `inheritedProviderInstanceId`. Never move the parent to chase quota. Preserve the routing mode (`auto`, `work-only`, `personal-only`), `inheritedProviderInstanceId`, and complexity profile in every handoff.
@@ -22,16 +23,16 @@ Applies only when you are the top-level Claude thread. Codex and Gemini parents,
 
 1. Resolve the plan, check `orchestrator_capabilities`, and complete any required Git worktree setup in this thread. A worktree continuation must read this skill and retain the plan, complexity profile, routing mode, and user notes.
 2. Resolve the orchestrator with `node ~/.codex/skills/flow/scripts/route.mjs <inheritedProviderInstanceId> <mode> --role orchestrator [--tier deep]` (`--tier deep` for the `critical` profile, or honor an explicit user override).
-3. Start one `delegate_task` with `isolation: "shared"`, inherited permissions, and the exact `providerInstanceId`, `model`, and `options` returned. Supply the full approved draft or accessible path, complexity profile, routing mode, user notes, and relevant context. State that it is the orchestrator child and may delegate; instruct it to read this skill, run its routed T3 subagents, perform independent verification and bounded final `$council`, and report all named votes and the overall decision.
-4. Leave execution, the progress ledger, step reviews, verification, and council to that child. Follow the returned `next` instruction and relay the result, including the full owner's brief. Never launch a relay thread or switch this thread's model.
+3. Start one `delegate_task` with `isolation: "shared"`, inherited permissions, and the exact `providerInstanceId`, `model`, and `options` returned. Supply the full approved draft or accessible path, complexity profile, routing mode, user notes, and relevant context. State that it is the orchestrator child and may delegate; instruct it to read this skill, run its routed T3 subagents, perform independent verification, live consumer validation (`$validate`), and bounded final `$council`, and report all named votes and the overall decision.
+4. Leave execution, the progress ledger, step reviews, verification, and council to that child. Follow the returned `next` instruction and relay the result, including the full owner's brief. If the child pauses for a user decision (drift, council split, unavailable seat), relay the question and resume that same child with `t3_thread_send`; never start a duplicate orchestrator. Never launch a relay thread or switch this thread's model.
 
 If nested delegation is unavailable or no route is returned, report the limitation and direct the user to run `$ship-plan` in a T3 thread using the configured orchestrator model. Do not implement locally or duplicate an active run.
 
 ## Start or resume
 
-1. **Verify capabilities.** Call `orchestrator_capabilities` once per thread (or reuse it). Confirm the active parent and verify each routed `model` and `options` before dispatch. If a required step has no authorized eligible route, identify it and pause. Never rotate accounts after dispatch or silently substitute models.
-2. **Worktree safety (Git only).** Use a linked worktree on a named branch outside `master`, `main`, `prod`, `production`, `uat`, `staging`, and `dev`. From the main checkout, use `t3_worktree_handoff` last in the turn with a fresh `feat/`, `fix/`, or `chore/` branch, current local `HEAD` as `baseRef`, `startFromOrigin: false`, and a `continuationPrompt` preserving the routing mode, `inheritedProviderInstanceId`, complexity profile, approved plan, and user notes, with instructions to verify the parent on resume, read `~/.codex/skills/ship-plan/SKILL.md`, and resume execution. Flag any required uncommitted inputs that would be left behind. Stop on an unsafe attached branch. Skip worktree setup outside Git.
-3. **Progress ledger.** Record starting `HEAD` and pre-existing edits. Maintain a short ledger in the worktree's Git directory (`ship-plan-progress.md`), or in conversation outside Git, tracking: plan identity, complexity profile, routing mode, starting `HEAD`, baseline evidence, step, round, pending phase, dispatched task IDs + models/accounts, unapproved decisions and spec departures, review findings, verification outcomes, and final council verdicts. Update on every dispatch and completion. Resume from the pending phase without duplicating active tasks or reusing another plan's approvals.
+1. **Verify capabilities.** Call `orchestrator_capabilities` once per thread (or reuse it). Confirm the active parent and verify each routed `model` and `options` before dispatch. If `route.mjs` reports `needsRefresh: true` and `refreshed` is not already `true`, call `orchestrator_capabilities({ refresh: true })` and re-run `route.mjs` once. If a required step still has no authorized eligible route, identify it and pause. Never rotate accounts on healthy or running work or silently substitute models; for a child that dies on a provider error, follow "Runtime failure recovery" in `delegation.md`.
+2. **Worktree safety (Git only).** Use a linked worktree on a named branch outside `master`, `main`, `prod`, `production`, `uat`, `staging`, and `dev`. Call `t3_worktree_status` first. From the main checkout, use `t3_worktree_handoff` last in the turn with a fresh `feat/`, `fix/`, or `chore/` branch, current local `HEAD` as `baseRef`, `startFromOrigin: false`, and a `continuationPrompt` preserving the routing mode, `inheritedProviderInstanceId`, complexity profile, approved plan, and user notes, with instructions to verify the parent on resume, read `~/.codex/skills/ship-plan/SKILL.md`, and resume execution. Flag any required uncommitted inputs that would be left behind. Stop on an unsafe attached branch. Skip worktree setup outside Git.
+3. **Progress ledger.** Record starting `HEAD` and pre-existing edits. Maintain a short ledger in the worktree's Git directory (`ship-plan-progress.md`); outside Git, save it in the spec directory (or a scratch path), never only in conversation. For multi-repo changes, track each repo's branch, starting `HEAD`, and diff separately. Track: plan identity, complexity profile, routing mode, starting `HEAD`, baseline evidence, step, round, pending phase, dispatched task IDs + models/accounts, unapproved decisions and spec departures, review findings, verification outcomes, runtime validation outcomes (`$validate`), and final council verdicts. Update on every dispatch and completion. Resume from the pending phase without duplicating active tasks or reusing another plan's approvals.
 4. **Checkout drift check.** Before the first edit and on resume, compare the approved plan and study evidence against the actual checkout. If an outcome already exists, verify and report without manufacturing churn. Adapt incidental path changes; pause only affected work if a changed premise invalidates scope, safety, or acceptance criteria. Recheck affected results after outside changes and invalidate stale approvals.
 
 ## Per-task model routing
@@ -47,15 +48,16 @@ Before every delegation or parallel batch, resolve the exact model and provider 
 | `critical` (auth, migrations, high-risk architecture) | `implementer_critical` |
 | Independent step review | `step_reviewer` (`--exclude-family <implementerFamily>`) |
 | Independent behavioral verification | `verifier` (`--exclude-family <implementerFamily>`) |
+| Live consumer validation | `validator` |
 | Unresolved disagreement / stuck escalation | `escalation` (`strictNoFallback: true`) |
 
-**Independence rule:** A model family that implemented a step **cannot** supply that step's independent `step_reviewer` or `verifier` approval. Pass `--exclude-family <implementerFamily>` to `route.mjs`.
+**Independence rule:** A model family that implemented a step **cannot** supply that step's independent `step_reviewer` or `verifier` approval. Pass `--exclude-family <implementerFamily>` to `route.mjs`. (`validator` runs as a fresh read-only QA subagent using its dedicated route in `flow.config.json`.)
 
 For trivial documentation/spec-saving tasks (e.g., Task 1 saving exact approved Markdown files), the orchestrator may either execute directly or route `implementer_mechanical` and verify the saved files directly.
 
 ## Up to three bounded rounds per step
 
-Include documentation, baseline, and verification tasks when listed. Start only dependency-ready steps. Parallelize only independent tasks with disjoint file ownership and non-overlapping checks; keep each step's rounds sequential.
+Include documentation, baseline, and verification tasks when listed. Start only dependency-ready steps. Parallelize only independent tasks with disjoint file ownership and non-overlapping checks, never tasks that share lockfiles, codegen or build outputs, or dev-server ports; keep each step's rounds sequential.
 
 For every implementation brief, embed the YAGNI & Subtraction rules from `~/.codex/skills/flow/references/review.md` and follow `~/.codex/skills/flow/references/delegation.md`.
 
@@ -76,14 +78,23 @@ Follow `~/.codex/skills/flow/references/verification.md`, `~/.codex/skills/prove
 
 - Capture baseline/reproduction before production edits. Keep original evidence across retries.
 - An expected reproduction failure is acceptable only until its designated fix step turns it green.
-- After all steps pass, run integrated checks and any required `$prove` and `$blast-radius` checks across the combined result before freezing edits for final review. Mark unavailable checks explicitly as unverified; missing required evidence blocks approval.
+- After all steps pass, run integrated checks and any required `$prove` and `$blast-radius` checks across the combined result. Mark unavailable checks explicitly as unverified; missing required evidence blocks approval.
+
+## Live consumer validation (`$validate`)
+
+After integrated `$prove` and `$blast-radius` checks pass—and **before** freezing edits for `$council`—run `~/.codex/skills/validate/SKILL.md` when required by the active profile (`profiles.tiers.<profile>.shipPlan.validation` in `flow.config.json`, or `as_applicable` in `quick`):
+
+- Launch only the backing dependencies/backend simulators and affected consumer surfaces relevant to the diff (or record `NOT APPLICABLE` for pure docs/static changes with no runnable surface).
+- Route fresh `validator` subagents (`--role validator`, one per affected surface in parallel on isolated simulators/tabs) to use the fix like a real consumer and try to break it.
+- **Bounded fix-and-revalidate loop (max 2 rounds):** If `$validate` uncovers substantiated P0/P1 defects, fix the root cause cleanly (with step review and affected `$prove` checks) and re-run `$validate` on the affected surface(s). Never auto-loop past Round 2—if P0/P1 defects persist, stop and report the blocker. Tear down all spawned servers/emulators/tabs before freezing edits.
+- Record any unverified surfaces or missing host runtimes explicitly so they appear in both `$council` context and the Owner's brief.
 
 ## Final approval (`$council`)
 
-Once all steps pass and integrated verification succeeds, **freeze edits** and run `~/.codex/skills/council/SKILL.md` using the seats configured under `profiles.tiers.<profile>.council.seats` in `flow.config.json`:
+Once all steps pass, integrated verification succeeds, and `$validate` completes cleanly, **freeze edits** and run `~/.codex/skills/council/SKILL.md` using the seats configured under `profiles.tiers.<profile>.council.seats` in `flow.config.json`:
 
 - Fill the parent's matching seat directly (recording its verdict before inspecting delegated verdicts); delegate every remaining seat read-only with blind voting via `route.mjs`.
-- Report **APPROVED** when every step passed, required verification succeeded, and all required council seats return `APPROVE` on the exact same unchanged result. Follow `$council`'s **max 2-round cap** (Round 1 full blind review → Round 2 scoped re-verification only) and **2-of-3 split triage**: never auto-loop past Round 2, and never auto-patch contrived P2 edge cases or add out-of-scope machinery when 2 independent families already approved—surface those directly to the user for a decision. Any subsequent edit invalidates Round 1 approvals and requires scoped Round 2 verification.
+- Report **APPROVED** when every step passed, required verification succeeded, and all required council seats return `APPROVE` on the exact same unchanged result. Follow `$council`'s **max 2-round cap** (Round 1 full blind review → Round 2 scoped re-verification only) and **split triage** (2-of-3 or 1-of-2): never auto-loop past Round 2, and never auto-patch contrived P2 edge cases or add out-of-scope machinery for a lone dissent—surface those directly to the user for a decision. Any subsequent edit invalidates Round 1 approvals and requires scoped Round 2 verification.
 
 ## Owner's brief
 
@@ -98,4 +109,6 @@ The user owns the result, so end every run with this brief, including blocked or
 
 Never use council approval as a reason to shorten or soften the brief.
 
-After the brief, summarize: complexity profile, step counts and models/accounts used, verification evidence (`$prove` / `$blast-radius`), every named council verdict, blockers (if any), and overall decision. Approval alone does not authorize pushing, opening a PR, merging, or deploying (use `$deliver` only if requested).
+Record the run once, from the thread that wrote the brief: `node ~/.codex/skills/flow/scripts/log-run.mjs append --json '{"project":"…","profile":"…","routingMode":"…","parent":"…","stepsCount":0,"reworkRounds":0,"modelsUsed":[{"model":"…","reworkRounds":0}],"councilDecision":"…","councilRounds":0,"refreshes":0,"blockers":[],"outcome":"…","notes":"…"}'` (no secrets or PHI; a logging failure never blocks the run).
+
+After the brief, summarize: complexity profile, step counts and models/accounts used, verification evidence (`$prove` / `$blast-radius`), live consumer validation (`$validate`), every named council verdict, blockers (if any), and overall decision. Approval alone does not authorize pushing, opening a PR, merging, or deploying (use `$deliver` only if requested).

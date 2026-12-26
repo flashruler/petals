@@ -7,7 +7,7 @@ description: Directly prove that a change works against real artifacts, runtime 
 
 Read and follow `~/.codex/skills/flow/ROUTING.md`, `~/.codex/skills/flow/flow.config.json`, `~/.codex/skills/flow/references/verification.md`, and `~/.codex/skills/flow/references/delegation.md`.
 
-A compiling build, passing linter, or code reading alone never proves a behavior works. `$prove` produces direct, reproducible evidence against actual artifacts.
+A compiling build, passing linter, or code reading alone never proves a behavior works. `$prove` produces direct, reproducible evidence against actual artifacts (unit/integration tests, before/after reproductions, targeted API/DOM checks). For live consumer and adversarial "try to break it" sessions across real simulators, browsers, or local backend stacks, use `$validate` (`~/.codex/skills/validate/SKILL.md`).
 
 ## Routing and independence
 

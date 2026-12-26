@@ -18,6 +18,19 @@ export function loadConfig(configPath = DEFAULT_CONFIG_PATH) {
 
 export function validateConfig(cfg) {
   if (!cfg || typeof cfg !== 'object') throw Error('Config must be a JSON object')
+  const r = cfg.routing
+  if (!r || typeof r !== 'object') throw Error('Config missing routing')
+  const bounds = [r.reserveMaxInclusive, r.conserveMaxInclusive, r.efficientMaxInclusive]
+  if (!bounds.every(Number.isFinite)
+      || !(0 <= bounds[0] && bounds[0] < bounds[1] && bounds[1] < bounds[2] && bounds[2] < 100)) {
+    throw Error('Invalid routing thresholds: need 0 <= reserveMaxInclusive < conserveMaxInclusive < efficientMaxInclusive < 100')
+  }
+  if (!(Number.isFinite(r.maxSnapshotAgeMinutes) && r.maxSnapshotAgeMinutes > 0)) {
+    throw Error('Invalid routing.maxSnapshotAgeMinutes: must be > 0')
+  }
+  if (!(Number.isFinite(r.accountSwitchDelta) && r.accountSwitchDelta >= 0)) {
+    throw Error('Invalid routing.accountSwitchDelta: must be >= 0')
+  }
   if (!cfg.providers || typeof cfg.providers !== 'object' || Object.keys(cfg.providers).length === 0) {
     throw Error('Config missing providers')
   }
@@ -40,6 +53,16 @@ export function validateConfig(cfg) {
       throw Error(`Model alias "${alias}" references unknown family "${m?.family}" or missing id`)
     }
   }
+  if (cfg.orchestration) {
+    const { default: standard, deep, overrides } = cfg.orchestration
+    const refs = [['default', standard], ['deep', deep],
+      ...Object.entries(overrides ?? {}).map(([k, ref]) => [`overrides.${k}`, ref])]
+    for (const [key, ref] of refs) {
+      if (!cfg.models[ref?.model]) {
+        throw Error(`orchestration.${key} references unknown model alias "${ref?.model}"`)
+      }
+    }
+  }
   if (!cfg.steps || typeof cfg.steps !== 'object') throw Error('Config missing steps')
   for (const [stepName, step] of Object.entries(cfg.steps)) {
     const refs = [step.primary, step.deep, ...(step.alternatives ?? [])].filter(Boolean)
@@ -49,6 +72,15 @@ export function validateConfig(cfg) {
         throw Error(`Step "${stepName}" references unknown model alias "${ref.model}"`)
       }
     }
+    // Excluding the implementer's family must still leave an independent route (3 families when 3+ providers exist).
+    const providerCount = Object.keys(cfg.providers).length
+    if (step.requiresIndependence && providerCount >= 2) {
+      const requiredFamilies = Math.min(3, providerCount)
+      const families = new Set([step.primary, ...(step.alternatives ?? [])].map(ref => cfg.models[ref.model].family))
+      if (families.size < requiredFamilies) {
+        throw Error(`Step "${stepName}" requires independence but spans only ${families.size} provider families (need ${requiredFamilies})`)
+      }
+    }
   }
   if (cfg.profiles?.tiers) {
     for (const [tierName, tier] of Object.entries(cfg.profiles.tiers)) {
@@ -56,6 +88,7 @@ export function validateConfig(cfg) {
         ...(tier.study?.steps ?? []),
         tier.shipPlan?.defaultImplementer,
         tier.shipPlan?.stepReview,
+        tier.shipPlan?.validator,
         ...(tier.council?.seats ?? []),
       ].filter(Boolean)
       for (const s of stepRefs) {
@@ -73,38 +106,72 @@ const auth = (...args) => execFileSync(home + '/bin/t3', ['auth', 'session', ...
   { timeout: 6000, stdio: ['ignore', 'pipe', 'pipe'] })
 
 // Local T3 desktop RPC, protocol 2. Never persist or log credentials or the config.
+// The CLI prints error messages, so errors that could quote a token or ticket are replaced here.
 async function providers() {
   const { port } = JSON.parse(readFileSync(home + '/userdata/server-runtime.json'))
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error()
-  const { token, sessionId } = JSON.parse(auth('issue', '--scope', 'orchestration:read',
-    '--ttl', '30s', '--label', 'Flow quota lookup', '--json'))
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('T3 server-runtime.json has no valid port')
+  let token, sessionId
+  try {
+    ({ token, sessionId } = JSON.parse(auth('issue', '--scope', 'orchestration:read',
+      '--ttl', '30s', '--label', 'Flow quota lookup', '--json')))
+  } catch (err) {
+    throw Error(`T3 auth session issue failed (${err.code ?? err.status ?? 'unreadable output'})`)
+  }
   let ws, timer
   try {
     const host = '127.0.0.1:' + port
     const res = await fetch('http://' + host + '/api/auth/websocket-ticket/rpc', {
       method: 'POST', headers: { Authorization: 'Bearer ' + token },
       signal: AbortSignal.timeout(4000), redirect: 'error',
-    })
-    if (!res.ok) throw Error()
-    const { ticket } = await res.json()
+    }).catch(err => { throw Error(`T3 websocket ticket request failed (${err.cause?.code ?? err.name})`) })
+    if (!res.ok) throw Error(`T3 websocket ticket request failed (HTTP ${res.status})`)
+    const { ticket } = await res.json().catch(() => { throw Error('T3 websocket ticket response unreadable') })
     ws = new WebSocket('ws://' + host + '/ws?orchestrationProtocol=2&wsTicket=' + encodeURIComponent(ticket))
     return await new Promise((resolve, reject) => {
-      timer = setTimeout(reject, 6000)
-      ws.onerror = ws.onclose = () => reject()
+      timer = setTimeout(() => reject(Error('T3 RPC timed out')), 6000)
+      ws.onerror = ws.onclose = () => reject(Error('T3 RPC connection closed'))
       ws.onopen = () => ws.send(JSON.stringify({
         _tag: 'Request', id: '1', tag: 'server.getConfig', payload: {}, headers: [],
       }) + '\n')
       ws.onmessage = ({ data }) => {
         try {
           const msg = JSON.parse(data)
-          if (msg.requestId === '1' && msg._tag === 'Exit') resolve(msg.exit.value.providers)
-        } catch { reject() }
+          if (msg.requestId === '1' && msg._tag === 'Exit') {
+            if (msg.exit?._tag === 'Success') resolve(msg.exit.value.providers)
+            else reject(Error('server.getConfig failed'))
+          }
+        } catch { reject(Error('T3 RPC response unreadable')) }
       }
     })
   } finally {
     clearTimeout(timer)
     ws?.close()
-    auth('revoke', sessionId)
+    try { auth('revoke', sessionId) } catch {} // The 30s TTL covers a failed revoke; keep the primary error.
+  }
+}
+
+export function canAutoRefresh(env = process.env) {
+  return Boolean(env?.T3_ACP_MCP_NODE)
+}
+
+export function refreshProviders(env = process.env) {
+  const nodeBin = env?.T3_ACP_MCP_NODE
+  if (!nodeBin) return false
+  const args = [
+    ...(env.T3_ACP_MCP_ENTRYPOINT ? [env.T3_ACP_MCP_ENTRYPOINT] : []),
+    'acp-mcp-call',
+    'orchestrator_capabilities',
+    '{"refresh":true}',
+  ]
+  try {
+    execFileSync(nodeBin, args, {
+      env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
+      timeout: 20000,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    })
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -130,14 +197,29 @@ function selectPoolWindows(windows, kind, pool) {
 }
 
 function snapshot(p, now, pool = 'default', cfg = FLOW_CONFIG) {
-  const u = p?.usageLimits
-  if (!p?.enabled || !p.installed || p.status !== 'ready' || p.auth?.status !== 'authenticated'
-      || u?.unavailable || u?.needsUsageAccess || !Array.isArray(u?.windows)) {
+  if (!p?.enabled || !p.installed || p.status !== 'ready' || p.auth?.status !== 'authenticated') {
     return { skip: 'unavailable', band: 'unavailable' }
   }
+  const u = p.usageLimits
+  if (u?.needsUsageAccess) {
+    return { skip: 'unavailable', band: 'unavailable' }
+  }
+  if (!u || u.unavailable || !Array.isArray(u.windows)) {
+    return { skip: 'missing snapshot', band: 'unavailable', refreshable: true }
+  }
   const maxAgeMs = cfg.routing.maxSnapshotAgeMinutes * 60000
-  const age = now - Date.parse(u.checkedAt)
-  if (!(age >= -60000 && age <= maxAgeMs)) return { skip: 'stale', band: 'unavailable' }
+  const checkedAtMs = Date.parse(u.checkedAt)
+  const age = now - checkedAtMs
+  if (!(age >= -60000 && age <= maxAgeMs)) {
+    return {
+      skip: 'stale',
+      band: 'unavailable',
+      refreshable: true,
+      ...(Number.isFinite(checkedAtMs)
+        ? { checkedAt: u.checkedAt, ageMinutes: Math.round(age / 60000) }
+        : {}),
+    }
+  }
   const values = { checkedAt: u.checkedAt }
   if (pool && pool !== 'default') values.pool = pool
   for (const kind of ['session', 'weekly']) {
@@ -145,9 +227,23 @@ function snapshot(p, now, pool = 'default', cfg = FLOW_CONFIG) {
     if (windows.length !== 1) return { skip: 'missing or ambiguous window', band: 'unavailable' }
     const { usedPercent, resetsAt } = windows[0]
     const unusedSession = kind === 'session' && usedPercent === 0 && resetsAt == null
-    if (!Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100
-        || (!unusedSession && !(Date.parse(resetsAt) > now))) {
-      return { skip: 'invalid or expired window', band: 'unavailable' }
+    if (!Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) {
+      return { skip: 'invalid window', band: 'unavailable' }
+    }
+    if (!unusedSession) {
+      const resetMs = Date.parse(resetsAt)
+      if (!Number.isFinite(resetMs)) {
+        return { skip: 'invalid window', band: 'unavailable' }
+      }
+      if (!(resetMs > now)) {
+        return {
+          skip: 'expired window',
+          band: 'unavailable',
+          refreshable: true,
+          checkedAt: u.checkedAt,
+          expiredReset: resetsAt,
+        }
+      }
     }
     values[kind] = 100 - usedPercent
     values[kind + 'Reset'] = resetsAt ?? null
@@ -184,19 +280,22 @@ function findParentInfo(parent, cfg) {
   return null
 }
 
-export function resolveRole(routeResult, stepName, opts = {}, cfg = FLOW_CONFIG) {
-  const stepDef = cfg.steps[stepName]
-  if (!stepDef) throw Error(`Unknown step/role: ${stepName}`)
-  const excludeFamilies = new Set(opts.excludeFamilies ?? [])
+function stepCandidates(stepDef, opts, cfg) {
   const allowConstrained = opts.allowConstrained !== false
   const primaryRef = (opts.tier === 'deep' && stepDef.deep) ? stepDef.deep : stepDef.primary
-
-  const candidates = [
+  return [
     { ...expandModelRef(primaryRef, cfg), fallbackUsed: false },
     ...((allowConstrained && !stepDef.strictNoFallback)
       ? (stepDef.alternatives ?? []).map(c => ({ ...expandModelRef(c, cfg), fallbackUsed: true }))
       : []),
   ]
+}
+
+export function resolveRole(routeResult, stepName, opts = {}, cfg = FLOW_CONFIG) {
+  const stepDef = cfg.steps[stepName]
+  if (!stepDef) throw Error(`Unknown step/role: ${stepName}`)
+  const excludeFamilies = new Set(opts.excludeFamilies ?? [])
+  const candidates = stepCandidates(stepDef, opts, cfg)
 
   const rejected = []
   const passes = stepDef.routine ? [['normal', 'efficient'], ['conserve']] : [['normal', 'efficient', 'conserve']]
@@ -210,7 +309,11 @@ export function resolveRole(routeResult, stepName, opts = {}, cfg = FLOW_CONFIG)
       const instanceId = routeResult.targets[c.family]
       const band = routeResult.bands[c.family]
       if (!instanceId) {
-        rejected.push({ family: c.family, model: c.model, reason: 'family-unavailable' })
+        const refreshReasons = routeResult.refreshReasons?.[c.family]
+        const reason = refreshReasons?.length
+          ? `family-unavailable (${refreshReasons.join('/')})`
+          : 'family-unavailable'
+        rejected.push({ family: c.family, model: c.model, reason })
         continue
       }
       if (!allowedBands.includes(band)) {
@@ -255,7 +358,8 @@ export function resolveRole(routeResult, stepName, opts = {}, cfg = FLOW_CONFIG)
 
 export function route(rows, parent, mode = 'auto', now = Date.now(), opts = {}, cfg = FLOW_CONFIG) {
   const parentInfo = findParentInfo(parent, cfg)
-  if (!parentInfo || !VALID_MODES.includes(mode)) throw Error()
+  if (!parentInfo) throw Error(`Unknown parent provider instance: ${parent}`)
+  if (!VALID_MODES.includes(mode)) throw Error(`Unknown mode: ${mode} (expected ${VALID_MODES.join(', ')})`)
 
   const switchDelta = cfg.routing.accountSwitchDelta
   const excludeShared = cfg.routing.excludeSharedFromScopedModes !== false
@@ -265,10 +369,12 @@ export function route(rows, parent, mode = 'auto', now = Date.now(), opts = {}, 
   const accounts = {}
   const targets = {}
   const bands = {}
+  const refreshReasons = {}
 
   for (const [family, def] of Object.entries(cfg.providers)) {
     const pool = def.quotaPool ?? 'default'
     const eligible = []
+    const familyReasons = new Set()
 
     for (const inst of def.instances) {
       const snap = snapshot(rows.find(p => p.instanceId === inst.id), now, pool, cfg)
@@ -283,8 +389,11 @@ export function route(rows, parent, mode = 'auto', now = Date.now(), opts = {}, 
         }
       }
       accounts[inst.id] = snap
+      if (snap.refreshable) familyReasons.add(snap.skip)
       if (!snap.skip) eligible.push({ inst, snap })
     }
+
+    if (familyReasons.size > 0) refreshReasons[family] = [...familyReasons]
 
     let choice = null
     if (eligible.length === 1) {
@@ -319,12 +428,52 @@ export function route(rows, parent, mode = 'auto', now = Date.now(), opts = {}, 
   }
 
   const result = { mode, parent, targets, bands, accounts }
+  if (Object.keys(refreshReasons).length > 0) result.refreshReasons = refreshReasons
+
+  let relevantRefreshableFamilies = Object.keys(refreshReasons)
   if (opts.role) {
     result.resolved = resolveRole(result, opts.role, {
       excludeFamilies: opts.excludeFamilies,
       allowConstrained: opts.allowConstrained,
       tier: opts.tier,
     }, cfg)
+    const stepDef = cfg.steps[opts.role]
+    const excludeFamilies = new Set(opts.excludeFamilies ?? [])
+    const candidateFamilies = [...new Set(stepCandidates(stepDef, opts, cfg).map(c => c.family))]
+      .filter(f => !excludeFamilies.has(f))
+    // Refresh only when it could improve the route: no route, a higher-priority family was skipped,
+    // or the chosen family is in conserve and has a stale sibling account.
+    const { family: chosen, band } = result.resolved
+    const improvable = chosen === null
+      ? candidateFamilies
+      : candidateFamilies.slice(0, candidateFamilies.indexOf(chosen) + (band === 'conserve' ? 1 : 0))
+    relevantRefreshableFamilies = improvable.filter(f => refreshReasons[f])
+  }
+
+  if (relevantRefreshableFamilies.length > 0) {
+    result.needsRefresh = true
+    result.refreshableFamilies = relevantRefreshableFamilies
+    result.refreshAction = 'Call orchestrator_capabilities({ refresh: true }) and re-run route.mjs once.'
+  }
+
+  return result
+}
+
+export async function routeWithRefresh(parent, mode = 'auto', opts = {}, cfg = FLOW_CONFIG, deps = {}) {
+  const fetchRows = deps.fetchProviders ?? providers
+  const doRefresh = deps.refreshProviders ?? refreshProviders
+  const nowFn = deps.now ?? (() => Date.now())
+
+  let result = route(await fetchRows(), parent, mode, nowFn(), opts, cfg)
+  if (result.needsRefresh && opts.autoRefresh !== false) {
+    const refreshed = await doRefresh()
+    if (refreshed) {
+      result = route(await fetchRows(), parent, mode, nowFn(), opts, cfg)
+      result.refreshed = true
+      if (result.needsRefresh) {
+        result.refreshAction = 'Snapshot remained stale/unavailable after automatic refresh; check Usage -> Limits in T3 Code.'
+      }
+    }
   }
   return result
 }
@@ -368,6 +517,8 @@ function parseCli(argv) {
       if (v) opts.excludeFamilies.push(...v.split(',').filter(Boolean))
     } else if (arg === '--no-fallback') {
       opts.allowConstrained = false
+    } else if (arg === '--no-refresh') {
+      opts.autoRefresh = false
     } else if (arg === '--allow-shared') {
       opts.allowSharedInAccountMode = true
     } else if (arg === '--summary') {
@@ -393,9 +544,10 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     } else if (opts.summary) {
       console.log(summarizeConfig(cfg))
     } else {
-      console.log(JSON.stringify(route(await providers(), parent, mode, Date.now(), opts, cfg), null, 2))
+      console.log(JSON.stringify(await routeWithRefresh(parent, mode, opts, cfg), null, 2))
     }
   } catch (err) {
+    if (err?.message) console.error(`Error: ${err.message}`)
     console.error('No route. Check T3 desktop, Node 22+, flow.config.json, parent ID, mode and flags. No fallback authorized.')
     process.exitCode = 1
   }

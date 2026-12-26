@@ -7,7 +7,7 @@
 
 **Petals does the work. You own the result.**
 
-Petals is a multi-model engineering workflow for [T3 Code](https://t3.codes), written as agent skills. It takes an issue from investigation to reviewed code using Claude, Codex and Gemini, and waits for your approval twice before any code is written.
+Petals is a multi-model engineering workflow for [T3 Code](https://t3.codes), written as agent skills. It takes an issue from investigation to reviewed code using Claude and Codex by default (with an optional 3-provider preset adding Gemini), and waits for your approval twice before any code is written.
 
 This is v2. It replaces the v1 web app, which is still in the git history at commit `7daa6cb`.
 
@@ -16,24 +16,24 @@ This is v2. It replaces the v1 web app, which is still in the git history at com
 ```
                       $petals
                          │
-                 NEON ORCHESTRATOR
+                    ORCHESTRATOR
                          │
                  Assess complexity
                          │
               ┌──────────┴──────────┐
               │       /study        │
               │                     │
-              │  Hydrogen · Haiku   │
-              │  Luna · Opus · Sol  │
+              │  Haiku · Luna · Opus│
+              │       Astra         │
               └──────────┬──────────┘
                          │
-                  Neon synthesis
+                     Synthesis
                          │
               ┌──────────┴──────────┐
               │     /shape-spec     │
               │                     │
               │   Arena if needed   │
-              │  Neon · Opus · Sol  │
+              │    Opus · Astra     │
               └──────────┬──────────┘
                          │
                 ◆ Outline approval
@@ -47,10 +47,12 @@ This is v2. It replaces the v1 web app, which is still in the git history at com
               │  Verify             │◄──┐
               │  Review             │   │
               │  Resolve findings ──┼───┘
+              │  Validate (live QA) │
               └──────────┬──────────┘
                          │
                    Final council
-                 Neon · Opus · Sol
+                    Opus · Astra
+                (+ Neon in 3-provider)
                          │
                 Astra if escalated
                          │
@@ -61,13 +63,14 @@ This is v2. It replaces the v1 web app, which is still in the git history at com
                  Optional delivery
 ```
 
-This shows the full set of models. Smaller tiers use fewer of them, and the names follow the current [model config](skills/flow/flow.config.json).
+This shows the default 2-provider setup (Claude + Codex). Smaller tiers use fewer steps, and the optional 3-provider preset adds Gemini (Neon + Hydrogen) for orchestration, fast workers, and a 3rd council seat. All assignments follow the active [model config](skills/flow/flow.config.json).
 
-1. **Study** investigates the issue without changing files.
-2. **Shape spec** turns the findings into a plan. You approve the outline, then the full spec.
+1. **Study** investigates the issue without changing files and discovers the project's runnable stack.
+2. **Shape spec** turns the findings into a plan, including what simulators or services need to launch. You approve the outline, then the full spec.
 3. **Ship plan** implements each step. A different model family reviews and verifies it, with at most three rounds per step.
-4. **Council** is the final blind review by two or three models, with at most two rounds.
-5. **Owner's brief** tells you what changed, what departed from your spec, which decisions the models made without you, what could break, what wasn't verified and which code to read yourself.
+4. **Validate** spools up the right simulators, dev servers, or local backend emulators for the repo and dispatches independent subagents to use the fix like a real consumer and try to break it.
+5. **Council** is the final blind review by two or three models, with at most two rounds.
+6. **Owner's brief** tells you what changed, what departed from your spec, which decisions the models made without you, what could break, what wasn't verified and which code to read yourself.
 
 ### Parallel execution
 
@@ -80,7 +83,7 @@ Independent tasks with separate files and checks can run at the same time. For e
                        │
         ┌──────────────┼──────────────┐
         │              │              │
-      Opus          Sonnet        Hydrogen
+      Opus          Sonnet          Sol
   Domain logic    UI changes    Test fixtures
         │              │              │
    Step review    Step review    Step review
@@ -109,12 +112,12 @@ $petals critical move sessions to the new auth table
 
 Petals picks a tier itself unless you name one:
 
-| Tier | For | Council seats |
+| Tier | For | Council seats (2-provider / 3-provider) |
 | --- | --- | --- |
-| `quick` | Small, local changes | 2 |
-| `standard` | Typical features and fixes | 2 |
-| `complex` | Shared refactors, cross-layer bugs | 3 |
-| `critical` | Auth, migrations, concurrency | 3, plus escalation when risk warrants it |
+| `quick` | Small, local changes | 2 / 2 |
+| `standard` | Typical features and fixes | 2 / 2 |
+| `complex` | Shared refactors, cross-layer bugs | 2 / 3 |
+| `critical` | Auth, migrations, concurrency | 2 / 3, plus escalation when risk warrants it |
 
 ## Skills
 
@@ -130,16 +133,17 @@ Petals picks a tier itself unless you name one:
 | [`arena`](skills/arena/SKILL.md) | Compare competing designs |
 | [`prove`](skills/prove/SKILL.md) | Show that a change really works |
 | [`blast-radius`](skills/blast-radius/SKILL.md) | Check what else a change affects |
+| [`validate`](skills/validate/SKILL.md) | Launch simulators/stacks and consumer-test to break it |
 | [`council`](skills/council/SKILL.md) | Final multi-model review |
 | [`deliver`](skills/deliver/SKILL.md) | Open a PR and watch CI |
 | [`reflect`](skills/reflect/SKILL.md) | Capture lessons from a run |
 | [`spec`](skills/spec/SKILL.md) | Old name for `shape-spec` |
 
-Shared rules: [routing](skills/flow/ROUTING.md), [delegation](skills/flow/references/delegation.md), [review and YAGNI](skills/flow/references/review.md), [verification](skills/flow/references/verification.md), [spec format](skills/shape-spec/references/spec-format.md).
+Shared rules: [routing](skills/flow/ROUTING.md), [delegation](skills/flow/references/delegation.md), [review and YAGNI](skills/flow/references/review.md), [verification](skills/flow/references/verification.md), [validation](skills/flow/references/validation.md), [spec format](skills/shape-spec/references/spec-format.md).
 
 ## Install
 
-You need the T3 Code desktop app, Node.js 22 or newer, and the Claude, Codex and Gemini (Antigravity) providers signed in.
+You need the T3 Code desktop app, Node.js 22 or newer, and the **Claude and Codex** providers signed in (plus **Gemini / Antigravity** optionally if you want the 3-provider preset).
 
 The skills refer to each other as `~/.codex/skills/...`, so they must be available there. From the root of this repo:
 
@@ -166,7 +170,7 @@ These are links, so keep the clone where it is. If Claude uses another config di
   "entries": [
     {
       "path": "~/.codex/skills",
-      "include_only": ["petals", "flow", "study", "shape-spec", "spec", "ship-plan", "arena", "council", "prove", "blast-radius", "deliver", "reflect"]
+      "include_only": ["petals", "flow", "study", "shape-spec", "spec", "ship-plan", "arena", "council", "prove", "blast-radius", "validate", "deliver", "reflect"]
     }
   ]
 }
@@ -180,12 +184,27 @@ Start a new thread afterwards so the skills load.
 
 Models, accounts, tiers and quota limits all live in [`flow.config.json`](skills/flow/flow.config.json). The provider `id`s must match your T3 Code provider instances. To upgrade a model, change its entry under `models`.
 
+Petals ships with **2 providers (Claude + Codex)** as the default. Ready-to-use presets live in `skills/flow/presets/`:
+
+| Preset | Providers | Council |
+| --- | --- | --- |
+| [`claude-codex.json`](skills/flow/presets/claude-codex.json) *(default)* | Claude + Codex (`claudeAgent`, `codex`) | 2 seats across all tiers |
+| [`claude-codex-gemini.json`](skills/flow/presets/claude-codex-gemini.json) | Claude + Codex + Gemini/Antigravity | 2 seats (`quick`/`standard`), 3 seats (`complex`/`critical`) |
+
+To switch to the 3-provider preset:
+
+```sh
+cp skills/flow/presets/claude-codex-gemini.json skills/flow/flow.config.json
+```
+
+If you have multiple accounts for a provider (for example, separate work and personal Claude or Codex accounts), add each T3 instance ID under `providers.<family>.instances` with `"scope": "work"` or `"personal"`.
+
 After an edit:
 
 ```sh
 node skills/flow/scripts/route.mjs --validate
 node skills/flow/scripts/route.mjs --summary
-node --test skills/flow/scripts/route.test.mjs
+node --test skills/flow/scripts/*.test.mjs
 ```
 
 Before each delegation, [`route.mjs`](skills/flow/scripts/route.mjs) reads your remaining quota from the local T3 app and picks an account. Accounts with 15% or less left get no new work.

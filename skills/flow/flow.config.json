@@ -1,6 +1,6 @@
 {
   "$schema_version": 3,
-  "description": "Single source of truth for Flow providers, model aliases, per-step model assignments, complexity profiles, and quota routing. To upgrade models or adapt to your own accounts, edit only this file.",
+  "description": "Default 2-provider Flow config (Claude + Codex). Balanced for Claude Max + GPT/Codex Team. For 3 providers (with Gemini/Antigravity), copy skills/flow/presets/claude-codex-gemini.json over this file.",
   "routing": {
     "defaultMode": "auto",
     "reserveMaxInclusive": 15,
@@ -11,19 +11,10 @@
     "excludeSharedFromScopedModes": true
   },
   "providers": {
-    "gemini": {
-      "effortOption": "thought_level",
-      "quotaPool": "gemini",
-      "sharedQuotaNote": "All Gemini models share the same session and weekly quota windows on this provider.",
-      "instances": [
-        { "id": "antigravity", "scope": "shared" }
-      ]
-    },
     "claude": {
       "effortOption": "effort",
       "quotaPool": "default",
       "instances": [
-        { "id": "claudeAgent_claude_work", "scope": "work" },
         { "id": "claudeAgent", "scope": "personal" }
       ]
     },
@@ -31,24 +22,21 @@
       "effortOption": "reasoningEffort",
       "quotaPool": "default",
       "instances": [
-        { "id": "codex", "scope": "work" },
-        { "id": "codex_personal", "scope": "personal" }
+        { "id": "codex", "scope": "work" }
       ]
     }
   },
   "models": {
-    "lead_reasoning": { "family": "gemini", "id": "gemini-4-neon", "label": "Gemini Neon" },
-    "fast_worker": { "family": "gemini", "id": "gemini-4-hydrogen", "label": "Gemini Hydrogen" },
     "senior_engineer": { "family": "claude", "id": "claude-opus-5-6", "label": "Claude Opus 5.6" },
-    "scoped_engineer": { "family": "claude", "id": "claude-sonnet-5-6", "label": "Claude Sonnet 5.6" },
+    "balanced_worker": { "family": "claude", "id": "claude-sonnet-5-6", "label": "Claude Sonnet 5.6" },
     "fast_explorer": { "family": "claude", "id": "claude-haiku-5-5", "label": "Claude Haiku 5.5" },
     "correctness_reviewer": { "family": "codex", "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol" },
     "utility_worker": { "family": "codex", "id": "gpt-6-luna", "label": "GPT-6 Luna" },
     "escalation_auditor": { "family": "codex", "id": "gpt-6.3-astra", "label": "GPT-6.3 Astra" }
   },
   "orchestration": {
-    "default": { "model": "lead_reasoning", "effort": "high" },
-    "deep": { "model": "lead_reasoning", "effort": "xhigh" },
+    "default": { "model": "escalation_auditor", "effort": "high" },
+    "deep": { "model": "escalation_auditor", "effort": "xhigh" },
     "overrides": {
       "codex": { "model": "escalation_auditor", "effort": "high" },
       "claude": { "model": "senior_engineer", "effort": "high" }
@@ -59,18 +47,19 @@
       "phase": "flow",
       "description": "Primary workflow coordinator, synthesizer, planner and decision owner.",
       "taskRole": "general",
-      "primary": { "model": "lead_reasoning", "effort": "high" },
-      "deep": { "model": "lead_reasoning", "effort": "xhigh" },
-      "alternatives": []
+      "primary": { "model": "escalation_auditor", "effort": "high" },
+      "deep": { "model": "escalation_auditor", "effort": "xhigh" },
+      "alternatives": [
+        { "model": "senior_engineer", "effort": "high" }
+      ]
     },
     "explorer": {
       "phase": "study",
       "description": "Trace execution paths, dependencies, state transitions and data flow.",
       "taskRole": "research",
       "routine": true,
-      "primary": { "model": "fast_worker", "effort": "medium" },
+      "primary": { "model": "fast_explorer", "effort": "medium" },
       "alternatives": [
-        { "model": "fast_explorer", "effort": "medium" },
         { "model": "utility_worker", "effort": "low" }
       ]
     },
@@ -81,7 +70,6 @@
       "routine": true,
       "primary": { "model": "fast_explorer", "effort": "medium" },
       "alternatives": [
-        { "model": "fast_worker", "effort": "medium" },
         { "model": "utility_worker", "effort": "low" }
       ]
     },
@@ -92,8 +80,7 @@
       "routine": true,
       "primary": { "model": "utility_worker", "effort": "medium" },
       "alternatives": [
-        { "model": "fast_explorer", "effort": "medium" },
-        { "model": "fast_worker", "effort": "medium" }
+        { "model": "fast_explorer", "effort": "medium" }
       ]
     },
     "deep_investigator": {
@@ -102,17 +89,17 @@
       "taskRole": "research",
       "primary": { "model": "senior_engineer", "effort": "high" },
       "alternatives": [
-        { "model": "correctness_reviewer", "effort": "high" }
+        { "model": "escalation_auditor", "effort": "high" }
       ]
     },
     "challenger": {
       "phase": "study / shape-spec / arena",
       "description": "Challenge diagnoses, designs or assumptions with competing explanations.",
       "taskRole": "review",
-      "primary": { "model": "correctness_reviewer", "effort": "high" },
+      "primary": { "model": "escalation_auditor", "effort": "high" },
       "alternatives": [
         { "model": "senior_engineer", "effort": "high" },
-        { "model": "lead_reasoning", "effort": "high" }
+        { "model": "correctness_reviewer", "effort": "high" }
       ]
     },
     "architect": {
@@ -121,8 +108,7 @@
       "taskRole": "design",
       "primary": { "model": "senior_engineer", "effort": "high" },
       "alternatives": [
-        { "model": "lead_reasoning", "effort": "xhigh" },
-        { "model": "correctness_reviewer", "effort": "high" }
+        { "model": "escalation_auditor", "effort": "high" }
       ]
     },
     "implementer_mechanical": {
@@ -132,7 +118,6 @@
       "routine": true,
       "primary": { "model": "utility_worker", "effort": "medium" },
       "alternatives": [
-        { "model": "fast_worker", "effort": "medium" },
         { "model": "fast_explorer", "effort": "medium" }
       ]
     },
@@ -141,28 +126,28 @@
       "description": "Routine implementation, straightforward fixes, tests and fixtures.",
       "taskRole": "implementation",
       "routine": true,
-      "primary": { "model": "fast_worker", "effort": "high" },
+      "primary": { "model": "correctness_reviewer", "effort": "high" },
       "alternatives": [
-        { "model": "scoped_engineer", "effort": "medium" }
+        { "model": "balanced_worker", "effort": "medium" }
       ]
     },
     "implementer_scoped": {
       "phase": "ship-plan",
       "description": "Well-defined component changes, migrations and scoped refactors.",
       "taskRole": "implementation",
-      "primary": { "model": "scoped_engineer", "effort": "medium" },
+      "primary": { "model": "balanced_worker", "effort": "high" },
       "alternatives": [
-        { "model": "fast_worker", "effort": "high" },
-        { "model": "senior_engineer", "effort": "medium" }
+        { "model": "escalation_auditor", "effort": "medium" },
+        { "model": "senior_engineer", "effort": "low" }
       ]
     },
     "implementer_complex": {
       "phase": "ship-plan",
       "description": "Core business logic, multi-file refactors and non-trivial engineering.",
       "taskRole": "implementation",
-      "primary": { "model": "senior_engineer", "effort": "medium" },
+      "primary": { "model": "senior_engineer", "effort": "high" },
       "alternatives": [
-        { "model": "senior_engineer", "effort": "high" }
+        { "model": "escalation_auditor", "effort": "high" }
       ]
     },
     "implementer_critical": {
@@ -170,40 +155,48 @@
       "description": "High-risk architectural changes, auth, migrations and difficult cross-system fixes.",
       "taskRole": "implementation",
       "primary": { "model": "senior_engineer", "effort": "high" },
-      "alternatives": []
+      "alternatives": [
+        { "model": "escalation_auditor", "effort": "high" }
+      ]
     },
     "step_reviewer": {
       "phase": "ship-plan",
       "description": "Independent implementation step review for realistic correctness, regressions and acceptance criteria.",
       "taskRole": "review",
       "requiresIndependence": true,
-      "primary": { "model": "correctness_reviewer", "effort": "medium" },
+      "primary": { "model": "escalation_auditor", "effort": "medium" },
       "alternatives": [
-        { "model": "senior_engineer", "effort": "medium" },
-        { "model": "lead_reasoning", "effort": "high" }
+        { "model": "balanced_worker", "effort": "high" },
+        { "model": "senior_engineer", "effort": "low" },
+        { "model": "correctness_reviewer", "effort": "high" }
       ]
     },
     "verifier": {
       "phase": "ship-plan / prove / blast-radius",
       "description": "Independent behavioral verification ($prove) and downstream checks ($blast-radius).",
       "taskRole": "test",
+      "routine": true,
       "requiresIndependence": true,
-      "primary": { "model": "fast_worker", "effort": "high" },
+      "primary": { "model": "correctness_reviewer", "effort": "medium" },
       "alternatives": [
         { "model": "fast_explorer", "effort": "medium" },
-        { "model": "correctness_reviewer", "effort": "medium" }
+        { "model": "balanced_worker", "effort": "low" }
+      ]
+    },
+    "validator": {
+      "phase": "ship-plan / validate",
+      "description": "Dedicated live consumer and adversarial runtime validation ($validate) across simulators, browsers, or local stacks.",
+      "taskRole": "test",
+      "requiresIndependence": false,
+      "primary": { "model": "balanced_worker", "effort": "medium" },
+      "alternatives": [
+        { "model": "correctness_reviewer", "effort": "high" },
+        { "model": "fast_explorer", "effort": "medium" }
       ]
     },
     "council_lead": {
       "phase": "council",
-      "description": "Final council seat: architecture, cross-step integration and specification compliance.",
-      "taskRole": "review",
-      "primary": { "model": "lead_reasoning", "effort": "high" },
-      "alternatives": []
-    },
-    "council_quality": {
-      "phase": "council",
-      "description": "Final council seat: maintainability, simplification and implementation quality.",
+      "description": "Final council seat: architecture, specification compliance, simplification and maintainability.",
       "taskRole": "review",
       "primary": { "model": "senior_engineer", "effort": "high" },
       "alternatives": []
@@ -212,7 +205,7 @@
       "phase": "council",
       "description": "Final council seat: realistic user-path correctness, behavioral regressions and unmitigated security/data-loss risks.",
       "taskRole": "review",
-      "primary": { "model": "correctness_reviewer", "effort": "high" },
+      "primary": { "model": "escalation_auditor", "effort": "high" },
       "alternatives": []
     },
     "escalation": {
@@ -220,7 +213,7 @@
       "description": "Reserved exceptional auditor for unresolved critical deadlocks or explicit user escalation.",
       "taskRole": "review",
       "strictNoFallback": true,
-      "primary": { "model": "escalation_auditor", "effort": "high" },
+      "primary": { "model": "escalation_auditor", "effort": "xhigh" },
       "alternatives": []
     }
   },
@@ -246,6 +239,8 @@
           "stepReview": "step_reviewer",
           "verification": "as_applicable",
           "blastRadius": "as_applicable",
+          "validator": "validator",
+          "validation": "as_applicable",
           "maxRoundsPerStep": 3
         },
         "council": {
@@ -265,12 +260,14 @@
           "stepReview": "step_reviewer",
           "verification": "required",
           "blastRadius": "selective",
+          "validator": "validator",
+          "validation": "required",
           "maxRoundsPerStep": 3
         },
         "council": {
           "requiredApprovals": 2,
           "maxRounds": 2,
-          "seats": ["council_lead", "council_quality"],
+          "seats": ["council_lead", "council_correctness"],
           "escalation": "none"
         }
       },
@@ -284,12 +281,14 @@
           "stepReview": "step_reviewer",
           "verification": "required",
           "blastRadius": "required",
+          "validator": "validator",
+          "validation": "required",
           "maxRoundsPerStep": 3
         },
         "council": {
-          "requiredApprovals": 3,
+          "requiredApprovals": 2,
           "maxRounds": 2,
-          "seats": ["council_lead", "council_quality", "council_correctness"],
+          "seats": ["council_lead", "council_correctness"],
           "escalation": "on_disagreement_or_stuck"
         }
       },
@@ -303,12 +302,14 @@
           "stepReview": "step_reviewer",
           "verification": "required",
           "blastRadius": "required",
+          "validator": "validator",
+          "validation": "required",
           "maxRoundsPerStep": 3
         },
         "council": {
-          "requiredApprovals": 3,
+          "requiredApprovals": 2,
           "maxRounds": 2,
-          "seats": ["council_lead", "council_quality", "council_correctness"],
+          "seats": ["council_lead", "council_correctness"],
           "escalation": "risk_based"
         }
       }

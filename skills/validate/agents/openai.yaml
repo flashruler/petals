@@ -1,0 +1,4 @@
+interface:
+  display_name: "Validate"
+  short_description: "Launch real simulators, dev servers, or local stacks and consumer-test changes to break them"
+  default_prompt: "Use $validate to spool up the right runtime environment and consumer-test this change end-to-end."

@@ -1,6 +1,6 @@
 # Flow Verification Standards
 
-A passing build or typecheck alone does not prove a change works. Every behavioral change requires direct evidence against actual artifacts (`$prove`) and, for shared behavior, verification of downstream consumers (`$blast-radius`).
+A passing build or typecheck alone does not prove a change works. Every behavioral change requires direct evidence against actual artifacts (`$prove`), downstream consumer verification for shared behavior (`$blast-radius`), and live consumer & adversarial runtime validation (`$validate`) whenever a runnable surface is affected.
 
 ## Baseline and reproduction
 
@@ -30,6 +30,13 @@ For changes touching shared contracts, hooks, state stores, persistence, auth or
 3. Exercise the relevant downstream workflows through real execution or targeted integration tests.
 4. Report observed results AND explicitly list any unverified paths. A list of callers alone does not establish safety.
 
+## Live consumer validation (`$validate`)
+
+After integrated `$prove` and `$blast-radius` checks pass (and before freezing edits for `$council`), follow `~/.codex/skills/validate/SKILL.md` and [validation.md](validation.md):
+1. Detect what actually needs to be launched for the repository and diff (required local backend/cloud simulators plus only the affected consumer surfaces: iOS Simulator, Android Emulator, web frontend, desktop, API, or CLI).
+2. Fan out independent `validator` subagents (each on its own simulator/emulator or browser tab) to exercise the fix like a real consumer and actively try to break it.
+3. Tear down all spawned services cleanly and surface any unverified platforms explicitly.
+
 ## Independence
 
-Assign behavioral verification to the `verifier` step resolved via `route.mjs` with `--exclude-family <implementerFamily>` so verification is independent of the model family that wrote the code. Missing required evidence blocks approval.
+Assign behavioral verification to `verifier` resolved via `route.mjs` with `--exclude-family <implementerFamily>` so `$prove` / `$blast-radius` are independent of the model family that wrote the code. Assign live runtime validation to `validator` via `route.mjs --role validator` as a fresh read-only QA subagent. Missing required evidence blocks approval.

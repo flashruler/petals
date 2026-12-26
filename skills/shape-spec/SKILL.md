@@ -25,7 +25,7 @@ Before locking an outline for consequential work:
   4. Are there invalid states or contradictory flags the design permits?
   5. What happens during partial failure, retries, or concurrent updates?
   6. Which existing workflows could regress (`$blast-radius`), and what check proves safety?
-  7. How will we directly prove it works (`$prove`)?
+  7. How will we directly prove it works (`$prove`), and what real runtime surfaces/simulators must `$validate` launch to consumer-test and try to break it?
 - **Simplification rule:** Choose the smallest change that meets the objective. Exclude speculative extensions. Model valid states at the point of ownership when flags could otherwise disagree. For recurring failures, prefer one durable safeguard (type constraint, boundary validation, or behavioral regression test).
 
 ## 3. Task-level execution design
@@ -39,7 +39,7 @@ Read [references/spec-format.md](references/spec-format.md) relative to this ski
 
 ## 4. Two explicit approval gates
 
-1. **Gate 1 — Outline approval:** Select a local timestamp and lowercase hyphenated slug (`<= 40` chars). Present the proposed spec path, active complexity profile, scope and exclusions, task outline with complexity tiers and dependencies, verification strategy (`$prove` / `$blast-radius`), and material tradeoffs (including `$arena` synthesis if run). Ask for outline approval or changes, then wait.
+1. **Gate 1 — Outline approval:** Select a local timestamp and lowercase hyphenated slug (`<= 40` chars). Present the proposed spec path, active complexity profile, scope and exclusions, task outline with complexity tiers and dependencies, verification & runtime validation strategy (`$prove`, `$blast-radius`, and `$validate` surfaces/backend simulators—or why not applicable), and material tradeoffs (including `$arena` synthesis if run). Ask for outline approval or changes, then wait.
 2. **Gate 2 — Full-spec approval:** After outline approval, present the complete drafts of `plan.md`, `shape.md`, `standards.md`, and `references.md` in separate fenced blocks, plus any visuals. Ask for full-draft approval or changes, then wait. On revision, re-show changed documents in full and renew approval. Reconfirm the outline if scope or dependencies materially change.
 
 ## Handoff

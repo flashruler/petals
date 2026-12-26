@@ -29,6 +29,7 @@ Examples:
 - `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role implementer_complex`
 - `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role step_reviewer --exclude-family <implementerFamily>`
 - `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role verifier --exclude-family <implementerFamily>`
+- `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role validator`
 - `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role orchestrator --tier deep`
 
 Verify the selected `providerInstanceId` supports the returned `model` and `options` in `orchestrator_capabilities`. Record the selected `providerInstanceId`, `model`, and `options` with the task. Never reassign healthy or running work to chase quota. If a child dies on a transient provider error (5xx, timeout, live 429), follow "Runtime failure recovery" in [delegation.md](references/delegation.md).

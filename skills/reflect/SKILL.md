@@ -13,7 +13,7 @@ Read `~/.codex/skills/flow/flow.config.json` when calibrating model aliases, ste
 
 Review the run log when present (`node ~/.codex/skills/flow/scripts/log-run.mjs --summary`, then `--recent`), the recent flow ledger (`ship-plan-progress.md` if present), conversation outcomes, review findings, and quota/routing behavior across four lenses:
 
-1. **Failure & rework patterns:** Which steps needed Round 2 or Round 3? What wrong assumption caused the rework, and which earlier phase (`$study`, `$shape-spec`, `$prove`, `$blast-radius`) should have caught it?
+1. **Failure & rework patterns:** Which steps needed Round 2 or Round 3? What wrong assumption caused the rework, and which earlier phase (`$study`, `$shape-spec`, `$prove`, `$blast-radius`, `$validate`) should have caught it?
 2. **Model & provider calibration:** Track observed performance per step/model:
    - Unique confirmed findings caught
    - False positives or noisy objections

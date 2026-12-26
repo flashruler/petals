@@ -72,11 +72,13 @@ export function validateConfig(cfg) {
         throw Error(`Step "${stepName}" references unknown model alias "${ref.model}"`)
       }
     }
-    // Excluding the implementer's family plus one family outage must still leave a route.
-    if (step.requiresIndependence && Object.keys(cfg.providers).length >= 3) {
+    // Excluding the implementer's family must still leave an independent route (3 families when 3+ providers exist).
+    const providerCount = Object.keys(cfg.providers).length
+    if (step.requiresIndependence && providerCount >= 2) {
+      const requiredFamilies = Math.min(3, providerCount)
       const families = new Set([step.primary, ...(step.alternatives ?? [])].map(ref => cfg.models[ref.model].family))
-      if (families.size < 3) {
-        throw Error(`Step "${stepName}" requires independence but spans only ${families.size} provider families (need 3)`)
+      if (families.size < requiredFamilies) {
+        throw Error(`Step "${stepName}" requires independence but spans only ${families.size} provider families (need ${requiredFamilies})`)
       }
     }
   }
@@ -86,6 +88,7 @@ export function validateConfig(cfg) {
         ...(tier.study?.steps ?? []),
         tier.shipPlan?.defaultImplementer,
         tier.shipPlan?.stepReview,
+        tier.shipPlan?.validator,
         ...(tier.council?.seats ?? []),
       ].filter(Boolean)
       for (const s of stepRefs) {

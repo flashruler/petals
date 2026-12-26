@@ -31,6 +31,7 @@ Handle trivial questions directly in the parent thread. For non-trivial investig
 2. **Parallelize cleanly.** Launch independent researchers concurrently (up to 10 within host limits). Give each read-only researcher a distinct question, starting paths, exclusions, and stopping condition. Forbid nested delegation. Ask for a compact report: findings, `path:line` evidence, confidence, and unresolved risk. Allow at most one targeted follow-up round (max 2 researchers) if a decisive gap remains.
 3. **Verify decisive claims yourself.** Read the cited source locations directly in the parent thread. Separate observed facts from inferences and open questions. Run the smallest safe read-only check that distinguishes competing hypotheses when available.
 4. **Trace downstream impact.** For shared behavior, follow consumers beyond direct callers (persisted data, caches, retries, background jobs, sibling screens). Identify the most consequential workflows to preserve and concrete checks that would expose regressions. Find nearby patterns worth reusing.
+5. **Discover the runtime stack.** Note what actually needs to be launched to validate this change end-to-end (check `.petals/runtime.json`, `AGENTS.md`/`CLAUDE.md`/`README.md`, Docker/cloud/backend emulators, dev servers, or iOS/Android/web/desktop/CLI targets) so planning and `$validate` know what to spool up.
 
 ## Report and hand off
 
@@ -42,6 +43,7 @@ Present a concise, structured study report (omitting empty sections):
 - **Competing explanations & distinguishing evidence**
 - **Affected workflows & downstream risks**
 - **Reproduction procedure** (safe, concrete steps or test command)
+- **Runtime environment & validation surfaces** (backing backend/cloud simulators, affected client surfaces, launch/test-account pointers, or "No runnable surface")
 - **Reusable existing patterns**
 - **Remaining uncertainties & recommended next action**
 

@@ -57,14 +57,14 @@ Include `visuals/` in Task 1 only when there are files to copy. When visuals are
 - **Reproduction** — [Observable failing behavior on unchanged code and expected result after the fix. For new features, show the current gap. For a refactor, characterize behavior to preserve. Omit when irrelevant.]
 - **Behavioral proof (`$prove`)** — [Direct observable evidence proving the change works against real artifacts]
 - **Affected workflows (`$blast-radius`)** — [Most consequential adjacent behavior to preserve and the executable check that would catch a regression, when relevant]
-- **Runtime checks** — [For user-facing work include platform, launch instructions, actions and expected results. Include the reported symptom when applicable.]
+- **Live consumer validation (`$validate`)** — [Backing backend/cloud simulators to start (if any), affected consumer surfaces to launch (e.g., iOS Simulator, Android Emulator, web frontend, desktop, API, CLI), realistic user journeys, and adversarial "try to break it" probes — or explicit `NOT APPLICABLE` reason]
 
 ## Execution Protocol
 
 - Execute this plan with `$ship-plan` (Claude Code uses `/ship-plan`).
 - Route each task's implementer by its complexity tier via `~/.codex/skills/flow/flow.config.json` and `route.mjs`.
 - Give each task up to three implementation-and-review rounds. Stop as soon as the independent reviewer approves and all required task checks pass.
-- Require independent behavioral verification (`$prove` / `$blast-radius`) and final `$council` sign-off (max 2 rounds: blind Round 1 → scoped Round 2, with P0/P1 blocking bar and 2-of-3 split triage) for the integrated result.
+- Require independent behavioral verification (`$prove` / `$blast-radius`), live consumer & adversarial runtime validation (`$validate`) when a runnable surface is affected, and final `$council` sign-off (max 2 rounds: blind Round 1 → scoped Round 2, with P0/P1 blocking bar and 2-of-3 split triage) for the integrated result.
 - Preserve the dependency waves and file-ownership boundaries below.
 
 ## Task 1: Save Spec Documentation
@@ -199,4 +199,4 @@ If no similar implementation exists, say so and record the searches or areas ins
 
 ## Full-draft presentation
 
-Show each proposed Markdown file in full in its own fenced block and list visual files or external references. Explain that execution saves the approved draft first, routes tasks by complexity tier with up to three reviewed rounds per task (early acceptance on first pass), verifies behavior independently (`$prove` / `$blast-radius`), and finishes with bounded final `$council` review (max 2 rounds with a P0/P1 blocking bar and 2-of-3 split triage). Follow the planning skill's standalone or full-flow approval rules.
+Show each proposed Markdown file in full in its own fenced block and list visual files or external references. Explain that execution saves the approved draft first, routes tasks by complexity tier with up to three reviewed rounds per task (early acceptance on first pass), verifies behavior independently (`$prove` / `$blast-radius`), runs live consumer & adversarial runtime validation (`$validate`) across affected surfaces, and finishes with bounded final `$council` review (max 2 rounds with a P0/P1 blocking bar and 2-of-3 split triage). Follow the planning skill's standalone or full-flow approval rules.

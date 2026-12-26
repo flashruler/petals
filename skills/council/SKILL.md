@@ -11,12 +11,12 @@ Read and follow `~/.codex/skills/flow/ROUTING.md`, `~/.codex/skills/flow/flow.co
 
 ## Seats
 
-Determine required seats from `profiles.tiers.<profile>.council.seats` in `flow.config.json` (or default to all 3 seats when invoked standalone). Resolve every delegated seat via `route.mjs <parent> <mode> --role <seat_key>`:
+Determine required seats from `profiles.tiers.<profile>.council.seats` in `flow.config.json` (or default to all configured council seats excluding `escalation` when invoked standalone). Resolve every delegated seat via `route.mjs <parent> <mode> --role <seat_key>`:
 
 | Seat | Step key (`flow.config.json`) | Primary lens (reviews whole result) |
 | --- | --- | --- |
-| **Architecture & Spec** | `council_lead` | Architecture, cross-step integration and complete spec compliance |
-| **Quality & Simplification** | `council_quality` | Maintainability, subtraction ("review for subtraction"), abstractions and code quality |
+| **Architecture & Spec** | `council_lead` | Architecture, cross-step integration and complete spec compliance (also covers quality/simplification in 2-seat configs) |
+| **Quality & Simplification** *(3-seat preset)* | `council_quality` | Maintainability, subtraction ("review for subtraction"), abstractions and code quality |
 | **Correctness & Regressions** | `council_correctness` | Realistic user-path correctness, behavioral regressions and unmitigated security/data-loss risks |
 | **Escalation (Reserved)** | `escalation` | Invoked **only** on unresolved critical deadlock, risk-based escalation, or explicit user request (`strictNoFallback: true`) |
 
@@ -27,7 +27,7 @@ Determine required seats from `profiles.tiers.<profile>.council.seats` in `flow.
 
 ## Voting rules
 
-1. **Freeze edits first.** Capture starting ref / base diff (`git status`, `git diff`, new/untracked files), approved spec (if any), and verification evidence (`$prove` / `$blast-radius` outputs).
+1. **Freeze edits first.** Capture starting ref / base diff (`git status`, `git diff`, new/untracked files), approved spec (if any), verification evidence (`$prove` / `$blast-radius` outputs), and live consumer validation evidence (`$validate` report, surfaces exercised, screenshots/observations, and any unverified gaps).
 2. **Round 1 — Blind, concurrent full review.** Give every delegated seat the exact same state, spec/criteria, and verification evidence. Never share one reviewer's verdict or draft notes with another before all votes are collected. Explicitly instruct `council_correctness` to evaluate realistic user flows and **not** reject for contrived multi-step races, unrealistic viewport dimensions, tampered URLs already protected by backend auth, or out-of-scope defensive machinery.
 3. **Strict P0/P1 blocking bar.** Each seat must return an explicit verdict:
    - `APPROVE` (optional non-blocking notes allowed for P2 edge cases, minor polish, or speculative hardening)
@@ -40,7 +40,7 @@ Determine required seats from `profiles.tiers.<profile>.council.seats` in `flow.
      - If P2 / contrived / requires out-of-scope scaffolding: **do not auto-edit or re-loop.** Stop and present the split (2-of-3 or 1-of-2) plus the lone dissenting note to the user so they can accept as-is or explicitly request the extra hardening.
    - **Multi-seat dissent or missing vote:** Blocks approval. Never shop for a replacement vote to overturn dissent.
 5. **Round 2 — Scoped re-verification only (hard cap: 2 council rounds).**
-   - After fixing substantiated Round 1 P0/P1 findings (and re-running affected verification), run Round 2 **scoped strictly to confirming that Round 1's blocking findings are fixed cleanly with no new regressions.**
+   - After fixing substantiated Round 1 P0/P1 findings (and re-running affected verification and `$validate` if consumer-facing behavior changed), run Round 2 **scoped strictly to confirming that Round 1's blocking findings are fixed cleanly with no new regressions.**
    - Explicitly forbid Round 2 reviewers from starting fresh fishing expeditions for unrelated P2 edge cases on untouched code.
    - **Never auto-loop past Round 2.** If dissent or disagreement persists after Round 2, stop and hand the evidence and verdicts to the user (or consult `escalation` only if the user asks or a genuine critical P0 deadlock exists).
 

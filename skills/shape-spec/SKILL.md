@@ -32,7 +32,7 @@ Before locking an outline for consequential work:
 
 Read [references/spec-format.md](references/spec-format.md) relative to this skill.
 
-- Plan baseline and reproduction (Task 2) before production edits whenever behavior changes.
+- Plan baseline and reproduction (Task 2) before production edits whenever behavior changes. Name the permanent suite for each reproduction test; choose a temporary harness only with a stated reason.
 - End every task in an independently verifiable state with clear file ownership and concrete validation (`$prove` / `$blast-radius` checks where applicable).
 - Parallelize only independent tasks with disjoint file ownership and non-overlapping verification.
 - Tag each implementation task with its complexity tier (`mechanical`, `routine`, `scoped`, `complex`, or `critical`) so `$ship-plan` routes it to the matching `implementer_<tier>` step in `flow.config.json`.

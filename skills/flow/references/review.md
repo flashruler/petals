@@ -8,6 +8,7 @@ Include relevant rules in every implementation and review brief:
 - **Subtract before you add.** Before adding a branch, wrapper, abstraction or config flag, check whether deleting, narrowing or folding into an existing path solves the problem more cleanly.
 - **Prevent recurrence.** Prefer a single source of truth over flags that can disagree. Fix the earliest broken assumption with the smallest lasting safeguard (type constraint, boundary check or focused behavioral test).
 - **Prove behavior.** Exercise observable behavior rather than coupling tests to internal implementation details.
+- **Leave no test scaffolding.** Flag leftover reproduction harnesses, duplicate tests and test names that cite the workflow (`repro`, `Task 4`). These are non-blocking. A deleted test is a blocking finding when it leaves an acceptance criterion or fixed bug with no permanent test.
 - **Check affected workflows.** Verify the most consequential downstream assumption by execution when feasible; otherwise state the exact evidence gap.
 
 ## Blocking vs non-blocking findings (P0/P1 bar)

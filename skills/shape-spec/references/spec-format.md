@@ -92,8 +92,9 @@ Create `{spec-path}/` and save the approved planning artifacts:
 
 - **Depends on:** Task 1
 - **Complexity tier:** `routine`
-- **Worker ownership:** `{spec-path}/baseline.md` and any named reproduction tests
+- **Worker ownership:** `{spec-path}/baseline.md` and the test files named below
 - **Work:** Record baseline results on unchanged production code. Demonstrate the reported behavior with a behavioral test or runtime check. Capture the cause of any expected failure. Leave production code unchanged.
+- **Reproduction tests:** [Permanent suite for each case, named for the behavior. If a temporary harness is needed, say why and name the permanent suite each case ends up in. Fix tasks add that coverage in their own suites and leave the harness alone; `$ship-plan` deletes it during test cleanup. Never leave the choice as "keep or fold".]
 - **Acceptance:** The initial state is recorded. For a bug, the check fails for the reported reason. For a new feature, record the missing behavior. For a refactor, the characterization check passes.
 - **Validation:** [Command or runtime steps and evidence]
 

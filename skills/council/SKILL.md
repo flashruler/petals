@@ -27,7 +27,7 @@ Determine required seats from `profiles.tiers.<profile>.council.seats` in `flow.
 
 ## Voting rules
 
-1. **Freeze edits first.** Capture starting ref / base diff (`git status`, `git diff`, new/untracked files), approved spec (if any), verification evidence (`$prove` / `$blast-radius` outputs), and live consumer validation evidence (`$validate` report, surfaces exercised, screenshots/observations, and any unverified gaps).
+1. **Freeze edits first.** Capture starting ref / base diff (`git status`, `git diff`, new/untracked files), approved spec (if any), verification evidence (`$prove` / `$blast-radius` outputs), the test cleanup result (with the parity table and removed tests, if any), and live consumer validation evidence (`$validate` report, surfaces exercised, screenshots/observations, and any unverified gaps).
 2. **Round 1 — Blind, concurrent full review.** Give every delegated seat the exact same state, spec/criteria, and verification evidence. Never share one reviewer's verdict or draft notes with another before all votes are collected. Explicitly instruct `council_correctness` to evaluate realistic user flows and **not** reject for contrived multi-step races, unrealistic viewport dimensions, tampered URLs already protected by backend auth, or out-of-scope defensive machinery.
 3. **Strict P0/P1 blocking bar.** Each seat must return an explicit verdict:
    - `APPROVE` (optional non-blocking notes allowed for P2 edge cases, minor polish, or speculative hardening)

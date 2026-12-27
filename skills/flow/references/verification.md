@@ -8,6 +8,7 @@ A passing build or typecheck alone does not prove a change works. Every behavior
 - **Bug fix:** Reproduce the reported symptom on unchanged code. A setup failure cannot prove the symptom.
 - **Feature:** Record the current missing behavior or gap.
 - **Refactor:** Characterize existing observable behavior to preserve.
+- Write reproduction tests in the permanent suite that owns the behavior, named for the behavior. A reproduction that crosses modules goes in a permanent integration suite. Use a temporary harness only when the plan names the permanent suite each case will end up in.
 - Keep original baseline evidence across retries. An expected reproduction failure is acceptable only until its designated fix step turns it green; distinguish it from new regressions.
 
 ## Evidence matrix (`$prove`)
@@ -36,6 +37,16 @@ After integrated `$prove` and `$blast-radius` checks pass (and before freezing e
 1. Detect what actually needs to be launched for the repository and diff (required local backend/cloud simulators plus only the affected consumer surfaces: iOS Simulator, Android Emulator, web frontend, desktop, API, or CLI).
 2. Fan out independent `validator` subagents (each on its own simulator/emulator or browser tab) to exercise the fix like a real consumer and actively try to break it.
 3. Tear down all spawned services cleanly and surface any unverified platforms explicitly.
+
+## Test cleanup
+
+Runs after `$validate` and before edits freeze for `$council`, in every profile. It covers only test cases and helpers this run added or changed: the diff against the ledger's starting `HEAD` plus untracked files, minus pre-existing edits. Usually there is nothing to do; record `Test cleanup: none needed` in the ledger and move on.
+
+1. **Find candidates:** temporary reproduction harnesses, duplicate cases, names or comments that cite the workflow (`repro`, `Task 4`, `Round 2`), unused mocks and helpers, and assertions on private implementation details.
+2. **Prove parity before deleting a test.** In the ledger, map every assertion in it to a permanent one: `candidate path:line | permanent path:line | why equivalent`. A similar title is not parity. Neither is a permanent test that mocks a module the candidate ran for real. On any gap or doubt, move the assertion into the permanent suite first or keep the test.
+3. **Protect high-value coverage.** Race, cross-module integration and bug regression tests may be moved or renamed, but deleted only when a permanent test exercises the same interleaving, module boundary or bug. Rewrite brittle assertions to check observable behavior; do not just drop them.
+4. **Keep deletions recoverable.** Copy a test file that was never committed next to the ledger before deleting it.
+5. **Re-verify.** Re-run every affected suite, typecheck and lint, and confirm the moved cases actually ran.
 
 ## Independence
 

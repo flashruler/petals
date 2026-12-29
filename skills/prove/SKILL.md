@@ -12,7 +12,7 @@ A compiling build, passing linter, or code reading alone never proves a behavior
 ## Routing and independence
 
 - Resolve the verification worker via `route.mjs <parent> <mode> --role verifier`.
-- **Independence rule:** When invoked inside `$ship-plan` after an implementation step, pass `--exclude-family <implementerFamily>` so the verifier is independent of the model family that wrote the code.
+- **Independence rule:** When invoked inside `$ship-plan` after an implementation step, pass `--exclude-family <implementerFamily>` so the verifier is independent of the model family that wrote the code. In `single-provider` (`solo`) mode, pass `--single-provider` and omit `--exclude-family` so the verifier runs as a fresh isolated subagent on the parent's family.
 - When invoked standalone for a small local check, the parent may run checks directly or delegate `verifier` (`role: "test"`).
 - Do **not** modify production code inside `$prove`. Temporary diagnostic checks or read-only probes must leave the working tree clean (unless explicitly adding a planned regression test).
 

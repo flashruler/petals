@@ -573,3 +573,163 @@ test('validator uses dedicated Sonnet 5.6 primary and falls back across families
   assert.equal(fallbackCodex.model, 'gpt-6.2-sol')
   assert.deepEqual(fallbackCodex.options, { reasoningEffort: 'high' })
 })
+
+test('omitting mode honors routing.defaultMode and excludeSharedFromScopedModes=false', () => {
+  const cfg = structuredClone(MULTI_ACCOUNT_CONFIG)
+  cfg.routing.defaultMode = 'personal-only'
+  cfg.routing.excludeSharedFromScopedModes = false
+  const rows = [
+    row('codex', 95, 95),
+    row('codex_personal', 70, 70),
+    row('claudeAgent_claude_work', 95, 95),
+    row('claudeAgent', 70, 70),
+    antigravityRow(85, 85),
+  ]
+  const res = route(rows, 'codex', undefined, now, { role: 'implementer_scoped' }, cfg)
+  assert.equal(res.mode, 'personal-only')
+  assert.deepEqual(res.targets, {
+    gemini: 'antigravity',
+    claude: 'claudeAgent',
+    codex: 'codex_personal',
+  })
+  assert.equal(res.resolved.providerInstanceId, 'claudeAgent')
+})
+
+test('claude max seven_day_fable sub-window does not make seven_day weekly ambiguous', () => {
+  const maxClaude = {
+    instanceId: 'claudeAgent',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    auth: { status: 'authenticated' },
+    usageLimits: {
+      checkedAt: new Date(now).toISOString(),
+      windows: [
+        { id: 'five_hour', kind: 'session', label: 'Session', usedPercent: 0 },
+        { id: 'seven_day', kind: 'weekly', label: 'Weekly', usedPercent: 10, resetsAt: new Date(now + 60000).toISOString() },
+        { id: 'seven_day_fable', kind: 'weekly', label: 'Fable', usedPercent: 40, resetsAt: new Date(now + 60000).toISOString() },
+      ],
+    },
+  }
+  const res = route([maxClaude, row('codex_personal', 90, 90), antigravityRow()], 'codex_personal', 'personal-only', now, { role: 'implementer_scoped' }, MULTI_ACCOUNT_CONFIG)
+  assert.equal(res.targets.claude, 'claudeAgent')
+  assert.equal(res.accounts.claudeAgent.weekly, 90)
+  assert.equal(res.resolved.providerInstanceId, 'claudeAgent')
+})
+
+test('--single-provider pins non-council steps to parent family while keeping council multi-provider', () => {
+  const rows = [row('codex'), row('claudeAgent'), antigravityRow()]
+
+  for (const role of [
+    'orchestrator', 'explorer', 'code_locator', 'mechanical', 'deep_investigator',
+    'challenger', 'architect', 'implementer_mechanical', 'implementer_routine',
+    'implementer_scoped', 'implementer_complex', 'implementer_critical',
+    'step_reviewer', 'verifier', 'validator',
+  ]) {
+    const res = route(rows, 'claudeAgent', 'auto', now, { role, singleProvider: true }, PRESET_THREE)
+    assert.equal(res.singleProvider, true)
+    assert.equal(res.pinnedFamily, 'claude')
+    assert.equal(res.onlyFamily, 'claude')
+    assert.equal(res.resolved.family, 'claude', `expected claude for ${role}`)
+    assert.equal(res.resolved.providerInstanceId, 'claudeAgent', `expected claudeAgent for ${role}`)
+  }
+
+  // Council seats stay multi-provider even if --single-provider is passed
+  const lead = route(rows, 'claudeAgent', 'auto', now, { role: 'council_lead', singleProvider: true }, PRESET_THREE)
+  assert.equal(lead.singleProvider, true)
+  assert.equal(lead.onlyFamily, undefined)
+  assert.equal(lead.resolved.family, 'gemini')
+  assert.equal(lead.resolved.councilMultiProvider, true)
+
+  const quality = route(rows, 'claudeAgent', 'auto', now, { role: 'council_quality', singleProvider: true }, PRESET_THREE)
+  assert.equal(quality.resolved.family, 'claude')
+  assert.equal(quality.resolved.councilMultiProvider, true)
+
+  const correctness = route(rows, 'claudeAgent', 'auto', now, { role: 'council_correctness', singleProvider: true }, PRESET_THREE)
+  assert.equal(correctness.resolved.family, 'codex')
+  assert.equal(correctness.resolved.councilMultiProvider, true)
+})
+
+test('--single-provider fails closed on pinned family reserve and ignores stale other providers until council', () => {
+  const staleCodex = {
+    instanceId: 'codex',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    auth: { status: 'authenticated' },
+    usageLimits: { checkedAt: new Date(now - 30 * 60000).toISOString(), windows: [] },
+  }
+  const staleGemini = {
+    instanceId: 'antigravity',
+    enabled: true,
+    installed: true,
+    status: 'ready',
+    auth: { status: 'authenticated' },
+    usageLimits: { checkedAt: new Date(now - 30 * 60000).toISOString(), windows: [] },
+  }
+
+  // Stale Codex/Gemini do not trigger needsRefresh during solo non-council steps
+  const soloReview = route([staleCodex, row('claudeAgent', 80, 80), staleGemini], 'claudeAgent', 'auto', now, {
+    role: 'step_reviewer',
+    singleProvider: true,
+  }, PRESET_THREE)
+  assert.equal(soloReview.resolved.family, 'claude')
+  assert.equal(soloReview.needsRefresh, undefined)
+
+  // Stale Codex DOES trigger needsRefresh when council needs Codex
+  const councilCodex = route([staleCodex, row('claudeAgent', 80, 80), staleGemini], 'claudeAgent', 'auto', now, {
+    role: 'council_correctness',
+    singleProvider: true,
+  }, PRESET_THREE)
+  assert.equal(councilCodex.resolved.providerInstanceId, null)
+  assert.equal(councilCodex.needsRefresh, true)
+  assert.deepEqual(councilCodex.refreshableFamilies, ['codex'])
+
+  // Pinned family in reserve fails closed — never spills to Codex or Gemini
+  const claudeReserve = route([row('codex', 95, 95), row('claudeAgent', 10, 10), antigravityRow(95, 95)], 'claudeAgent', 'auto', now, {
+    role: 'implementer_complex',
+    singleProvider: true,
+  }, PRESET_THREE)
+  assert.equal(claudeReserve.resolved.providerInstanceId, null)
+  assert.match(claudeReserve.resolved.unavailableReason, /claude\/.*family-unavailable/)
+})
+
+test('--single-provider and --only-family reject invalid or conflicting flags', () => {
+  const rows = [row('codex'), row('claudeAgent'), antigravityRow()]
+  assert.throws(
+    () => route(rows, 'claudeAgent', 'auto', now, { role: 'step_reviewer', singleProvider: true, excludeFamilies: ['claude'] }, PRESET_THREE),
+    /omit --exclude-family in single-provider mode/,
+  )
+  assert.throws(
+    () => route(rows, 'claudeAgent', 'auto', now, { role: 'step_reviewer', onlyFamily: 'bogus' }, PRESET_THREE),
+    /Unknown provider family for --only-family: bogus/,
+  )
+  assert.throws(
+    () => route(rows, 'claudeAgent', 'auto', now, { role: 'step_reviewer', singleProvider: true, onlyFamily: 'codex' }, PRESET_THREE),
+    /Cannot combine --single-provider/,
+  )
+  // Explicit --only-family strictly filters even council steps
+  const strictCouncil = route(rows, 'claudeAgent', 'auto', now, { role: 'council_correctness', onlyFamily: 'claude' }, PRESET_THREE)
+  assert.equal(strictCouncil.resolved.providerInstanceId, null)
+  assert.equal(strictCouncil.resolved.unavailableReason, 'no-candidate-for-family-claude')
+})
+
+test('all shipped configs cover every non-council step for every configured provider family', () => {
+  for (const cfg of [FLOW_CONFIG, PRESET_TWO, PRESET_THREE]) {
+    const rows = Object.entries(cfg.providers).flatMap(([family, def]) =>
+      def.instances.map(inst => (family === 'gemini' ? antigravityRow() : row(inst.id))),
+    )
+    for (const [family, def] of Object.entries(cfg.providers)) {
+      const parentId = def.instances[0].id
+      for (const [stepName, stepDef] of Object.entries(cfg.steps)) {
+        if (stepDef.phase === 'council' || stepDef.strictNoFallback) continue
+        const res = route(rows, parentId, 'auto', now, { role: stepName, singleProvider: true }, cfg)
+        assert.equal(res.resolved.family, family, `config missing ${family} route for ${stepName}`)
+        assert.ok(res.resolved.providerInstanceId, `config failed to resolve ${family} for ${stepName}`)
+      }
+      const summary = summarizeConfig(cfg, { onlyFamily: family })
+      assert.match(summary, new RegExp(`single-provider: ${family}, council: multi-provider`))
+      assert.match(summary, /\[multi-provider council\]/)
+    }
+  }
+})

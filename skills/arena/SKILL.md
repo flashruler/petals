@@ -19,7 +19,7 @@ Resolve delegates via `route.mjs <parent> <mode> --role <step_key>` from `flow.c
 | **Proposal B (Independent Architect)** | `architect` (`--exclude-family <parentFamily>`) | Independently propose an alternative architecture from the same problem statement and evidence—**never shown Proposal A** |
 | **Evaluator / Challenger** | `challenger` (`--exclude-family <parentFamily>,<proposalBFamily>`) | Blindly critique both proposals (labeled Option A and Option B without model attribution), expose overlooked constraints, invalid states, and subtraction opportunities |
 
-If a third family is unavailable due to quota or account mode, report the gap and run two independent families (Proposal A vs Proposal B) with direct parent evaluation rather than silently duplicating the same family.
+If a third family is unavailable due to quota or account mode, report the gap and run two independent families (Proposal A vs Proposal B) with direct parent evaluation rather than silently duplicating the same family. In `single-provider` (`solo`) mode, pass `--single-provider` and omit `--exclude-family` so Proposal B (`architect`) and the evaluator (`challenger`) run as fresh blind subagents on the parent's family without invoking other providers.
 
 ## Protocol
 

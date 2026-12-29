@@ -108,7 +108,10 @@ Use `/petals` in Claude and `$petals` in Codex or Gemini:
 ```
 $petals fix the login redirect loop
 $petals critical move sessions to the new auth table
+$petals-solo fix the login redirect loop
 ```
+
+Use `/petals-solo` (Claude) or `$petals-solo` (Codex / Gemini) — or `$petals solo ...` — when you want to keep orchestration, study, planning, implementation, step review, verification and live validation strictly on the current thread's provider family (for example, running everything on Claude while conserving Codex quota), bringing in other providers **only** for the final `$council` blind review.
 
 Petals picks a tier itself unless you name one:
 
@@ -126,6 +129,7 @@ Petals picks a tier itself unless you name one:
 | Skill | Purpose |
 | --- | --- |
 | [`petals`](skills/petals/SKILL.md) | Entry point |
+| [`petals-solo`](skills/petals-solo/SKILL.md) | Single-provider entry point (multi-provider final council only) |
 | [`flow`](skills/flow/SKILL.md) | Phases, tiers and approval gates |
 | [`study`](skills/study/SKILL.md) | Read-only investigation |
 | [`shape-spec`](skills/shape-spec/SKILL.md) | Planning and approvals |
@@ -170,7 +174,7 @@ These are links, so keep the clone where it is. If Claude uses another config di
   "entries": [
     {
       "path": "~/.codex/skills",
-      "include_only": ["petals", "flow", "study", "shape-spec", "spec", "ship-plan", "arena", "council", "prove", "blast-radius", "validate", "deliver", "reflect"]
+      "include_only": ["petals", "petals-solo", "flow", "study", "shape-spec", "spec", "ship-plan", "arena", "council", "prove", "blast-radius", "validate", "deliver", "reflect"]
     }
   ]
 }

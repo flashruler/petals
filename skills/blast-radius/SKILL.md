@@ -11,9 +11,9 @@ A list of callers alone does not establish safety. `$blast-radius` identifies wh
 
 ## Routing
 
-Resolve workers via `route.mjs <parent> <mode> --role <step_key>`:
+Resolve workers via `route.mjs <parent> <mode> --role <step_key>` (adding `--single-provider` and omitting `--exclude-family` in `solo` mode):
 - **Discovery / consumer tracing:** `explorer` and/or `code_locator` in parallel for broad shared surfaces.
-- **Downstream execution checks:** `verifier` (pass `--exclude-family <implementerFamily>` inside `$ship-plan`).
+- **Downstream execution checks:** `verifier` (pass `--exclude-family <implementerFamily>` inside multi-provider `$ship-plan`, or `--single-provider` without `--exclude-family` in `solo` mode).
 
 Keep `$blast-radius` read-only with respect to production code.
 

@@ -11,7 +11,9 @@ Use the supplied issue and relevant conversation. Ask only for a missing target 
 
 ## Research steps
 
-Handle trivial questions directly in the parent thread. For non-trivial investigations, dispatch only the independent steps that address real gaps according to the active complexity profile (`profiles.tiers.<profile>.study.steps` in `flow.config.json`). Resolve every delegate via `route.mjs <parent> <mode> --role <step_key>`:
+When invoked standalone (outside `$flow`), classify and briefly announce the complexity profile (`quick`, `standard`, `complex`, or `critical`) using `profiles.tiers` and `profiles.escalationSignals` in `flow.config.json` before investigating. Cross-repo or multi-layer workflows (shared contracts, persisted state, or multiple client/backend surfaces) require at least `complex`.
+
+Handle only `quick` or trivial single-lookup questions directly in the parent thread. For `standard`, `complex`, and `critical` investigations, call `orchestrator_capabilities` once, resolve delegates via `route.mjs <parent> <mode> --role <step_key>` (adding `--single-provider` when running in `solo` mode), and dispatch the profile's researchers (`profiles.tiers.<profile>.study.steps`) in parallel—even when the parent is also walking through a live UI or browser session itself. If any profile step is skipped, state why explicitly in the report:
 
 | Step key (`flow.config.json`) | Purpose |
 | --- | --- |

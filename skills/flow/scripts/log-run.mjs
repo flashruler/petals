@@ -26,6 +26,9 @@ export function validateRun(run) {
     .every(m => isText(m?.model) && (m.reworkRounds == null || isCount(m.reworkRounds))))) {
     throw Error('"modelsUsed" must be an array of model names or { model, reworkRounds } objects')
   }
+  if (run.singleProvider != null && typeof run.singleProvider !== 'boolean') {
+    throw Error('"singleProvider" must be a boolean')
+  }
   if (run.timestamp != null && !(isText(run.timestamp) && Number.isFinite(Date.parse(run.timestamp)))) {
     throw Error('"timestamp" must be an ISO date string')
   }
@@ -61,7 +64,7 @@ export function readRuns(file = DEFAULT_LOG_PATH) {
 
 export function formatRecent(runs, count = 10) {
   return runs.slice(-count).reverse().map(r => [
-    r.timestamp, r.project, r.profile, r.outcome,
+    r.timestamp, r.project, `${r.profile}${r.singleProvider ? '[solo]' : ''}`, r.outcome,
     `steps=${r.stepsCount ?? '?'}`, `rework=${r.reworkRounds ?? '?'}`,
     `council=${r.councilDecision ?? 'none'}${r.councilRounds ? ` (${r.councilRounds} rounds)` : ''}`,
     ...(r.blockers?.length ? [`blockers=${r.blockers.length}`] : []),

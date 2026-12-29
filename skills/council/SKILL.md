@@ -11,7 +11,7 @@ Read and follow `~/.codex/skills/flow/ROUTING.md`, `~/.codex/skills/flow/flow.co
 
 ## Seats
 
-Determine required seats from `profiles.tiers.<profile>.council.seats` in `flow.config.json` (or default to all configured council seats excluding `escalation` when invoked standalone). Resolve every delegated seat via `route.mjs <parent> <mode> --role <seat_key>`:
+Determine required seats from `profiles.tiers.<profile>.council.seats` in `flow.config.json` (or default to all configured council seats excluding `escalation` when invoked standalone). Resolve every delegated seat via `route.mjs <parent> <mode> --role <seat_key>` (even in `single-provider` / `solo` mode, council runs multi-provider so other configured providers perform the final blind review):
 
 | Seat | Step key (`flow.config.json`) | Primary lens (reviews whole result) |
 | --- | --- | --- |

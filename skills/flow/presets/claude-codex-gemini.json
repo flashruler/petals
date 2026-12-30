@@ -103,7 +103,8 @@
       "taskRole": "research",
       "primary": { "model": "senior_engineer", "effort": "high" },
       "alternatives": [
-        { "model": "escalation_auditor", "effort": "high" }
+        { "model": "escalation_auditor", "effort": "high" },
+        { "model": "lead_reasoning", "effort": "high" }
       ]
     },
     "challenger": {
@@ -145,7 +146,8 @@
       "routine": true,
       "primary": { "model": "fast_worker", "effort": "high" },
       "alternatives": [
-        { "model": "correctness_reviewer", "effort": "high" }
+        { "model": "correctness_reviewer", "effort": "high" },
+        { "model": "balanced_worker", "effort": "high" }
       ]
     },
     "implementer_scoped": {
@@ -164,7 +166,8 @@
       "taskRole": "implementation",
       "primary": { "model": "senior_engineer", "effort": "high" },
       "alternatives": [
-        { "model": "escalation_auditor", "effort": "high" }
+        { "model": "escalation_auditor", "effort": "high" },
+        { "model": "lead_reasoning", "effort": "high" }
       ]
     },
     "implementer_critical": {
@@ -173,7 +176,8 @@
       "taskRole": "implementation",
       "primary": { "model": "senior_engineer", "effort": "high" },
       "alternatives": [
-        { "model": "escalation_auditor", "effort": "high" }
+        { "model": "escalation_auditor", "effort": "high" },
+        { "model": "lead_reasoning", "effort": "xhigh" }
       ]
     },
     "step_reviewer": {

@@ -18,7 +18,7 @@ Work in the current conversation and mode. During planning, do not create direct
 Before locking an outline for consequential work:
 
 - **Competing designs (`$arena`):** Required for `critical` profile and selective for `complex` profile whenever multiple plausible architectural approaches exist. Follow `~/.codex/skills/arena/SKILL.md` to generate independent proposals across configured model families, evaluate them across the 8 criteria, and synthesize the simplest design that meets requirements.
-- **Design interrogation:** Required for `complex` and `critical` profiles (selective for `standard`). Before Gate 1, challenge the proposed plan—delegating to the `challenger` step via `route.mjs` for `complex`/`critical`:
+- **Design interrogation:** Required for `complex` and `critical` profiles (selective for `standard`). Before Gate 1, challenge the proposed plan—delegating to the `challenger` step via `route.mjs` for `complex`/`critical` (adding `--single-provider` in `solo` mode):
   1. Are we solving the actual root problem?
   2. Can existing functionality satisfy the requirement?
   3. **Subtract before you add:** What branch, wrapper, or abstraction can be deleted or folded in?
@@ -33,7 +33,7 @@ Before locking an outline for consequential work:
 Read [references/spec-format.md](references/spec-format.md) relative to this skill.
 
 - Plan baseline and reproduction (Task 2) before production edits whenever behavior changes. Name the permanent suite for each reproduction test; choose a temporary harness only with a stated reason.
-- End every task in an independently verifiable state with clear file ownership and concrete validation (`$prove` / `$blast-radius` checks where applicable).
+- Make every task self-contained for a cold `$ship-plan` implementer: list exact repository file paths in `Worker ownership` (existing files to edit, new files to create, and exact test files—never vague labels like "store", "components", or "corresponding tests"), specify settled contracts, symbol/modality mappings, state transitions, and failure guards in `Work`, and include a concrete runnable `Validation` command (`$prove` / `$blast-radius` checks where applicable) on every task.
 - Parallelize only independent tasks with disjoint file ownership and non-overlapping verification.
 - Tag each implementation task with its complexity tier (`mechanical`, `routine`, `scoped`, `complex`, or `critical`) so `$ship-plan` routes it to the matching `implementer_<tier>` step in `flow.config.json`.
 

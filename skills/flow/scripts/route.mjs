@@ -25,6 +25,9 @@ export function validateConfig(cfg) {
       || !(0 <= bounds[0] && bounds[0] < bounds[1] && bounds[1] < bounds[2] && bounds[2] < 100)) {
     throw Error('Invalid routing thresholds: need 0 <= reserveMaxInclusive < conserveMaxInclusive < efficientMaxInclusive < 100')
   }
+  if (r.defaultMode !== undefined && !VALID_MODES.includes(r.defaultMode)) {
+    throw Error(`Invalid routing.defaultMode: "${r.defaultMode}" (expected ${VALID_MODES.join(', ')})`)
+  }
   if (!(Number.isFinite(r.maxSnapshotAgeMinutes) && r.maxSnapshotAgeMinutes > 0)) {
     throw Error('Invalid routing.maxSnapshotAgeMinutes: must be > 0')
   }
@@ -193,6 +196,11 @@ function selectPoolWindows(windows, kind, pool) {
     const nonThirdParty = base.filter(w => !(typeof w.id === 'string' && w.id.startsWith('3p-')))
     return nonThirdParty.length === base.length ? base : []
   }
+  if (base.length > 1) {
+    const canonicalIds = kind === 'weekly' ? new Set(['seven_day', 'weekly']) : new Set(['five_hour', 'session'])
+    const canonical = base.filter(w => canonicalIds.has(w.id))
+    if (canonical.length === 1) return canonical
+  }
   return base
 }
 
@@ -280,6 +288,26 @@ function findParentInfo(parent, cfg) {
   return null
 }
 
+function isCouncilStep(stepDef) {
+  return stepDef?.phase === 'council'
+}
+
+function resolveOnlyFamily(parentInfo, stepDef, opts, cfg) {
+  if (opts.onlyFamily != null) {
+    if (!cfg.providers[opts.onlyFamily]) {
+      throw Error(`Unknown provider family for --only-family: ${opts.onlyFamily}`)
+    }
+    if (opts.singleProvider && opts.onlyFamily !== parentInfo.family) {
+      throw Error(`Cannot combine --single-provider (${parentInfo.family}) with --only-family ${opts.onlyFamily}`)
+    }
+    return opts.onlyFamily
+  }
+  if (opts.singleProvider) {
+    return isCouncilStep(stepDef) ? null : parentInfo.family
+  }
+  return null
+}
+
 function stepCandidates(stepDef, opts, cfg) {
   const allowConstrained = opts.allowConstrained !== false
   const primaryRef = (opts.tier === 'deep' && stepDef.deep) ? stepDef.deep : stepDef.primary
@@ -295,7 +323,15 @@ export function resolveRole(routeResult, stepName, opts = {}, cfg = FLOW_CONFIG)
   const stepDef = cfg.steps[stepName]
   if (!stepDef) throw Error(`Unknown step/role: ${stepName}`)
   const excludeFamilies = new Set(opts.excludeFamilies ?? [])
-  const candidates = stepCandidates(stepDef, opts, cfg)
+  const onlyFamily = opts.onlyFamily ?? null
+  if (onlyFamily && !cfg.providers[onlyFamily]) {
+    throw Error(`Unknown provider family for --only-family: ${onlyFamily}`)
+  }
+  if (onlyFamily && excludeFamilies.has(onlyFamily)) {
+    throw Error(`Cannot exclude "${onlyFamily}" when restricted to "${onlyFamily}" (omit --exclude-family in single-provider mode)`)
+  }
+  const allCandidates = stepCandidates(stepDef, opts, cfg)
+  const candidates = onlyFamily ? allCandidates.filter(c => c.family === onlyFamily) : allCandidates
 
   const rejected = []
   const passes = stepDef.routine ? [['normal', 'efficient'], ['conserve']] : [['normal', 'efficient', 'conserve']]
@@ -352,18 +388,21 @@ export function resolveRole(routeResult, stepName, opts = {}, cfg = FLOW_CONFIG)
     fallbackUsed: false,
     unavailableReason: rejected.length
       ? rejected.map(r => `${r.family}/${r.model}:${r.reason}`).join(', ')
-      : 'no-eligible-candidate',
+      : onlyFamily
+        ? `no-candidate-for-family-${onlyFamily}`
+        : 'no-eligible-candidate',
   }
 }
 
-export function route(rows, parent, mode = 'auto', now = Date.now(), opts = {}, cfg = FLOW_CONFIG) {
+export function route(rows, parent, mode, now = Date.now(), opts = {}, cfg = FLOW_CONFIG) {
+  const effectiveMode = mode ?? cfg.routing?.defaultMode ?? 'auto'
   const parentInfo = findParentInfo(parent, cfg)
   if (!parentInfo) throw Error(`Unknown parent provider instance: ${parent}`)
-  if (!VALID_MODES.includes(mode)) throw Error(`Unknown mode: ${mode} (expected ${VALID_MODES.join(', ')})`)
+  if (!VALID_MODES.includes(effectiveMode)) throw Error(`Unknown mode: ${effectiveMode} (expected ${VALID_MODES.join(', ')})`)
 
   const switchDelta = cfg.routing.accountSwitchDelta
   const excludeShared = cfg.routing.excludeSharedFromScopedModes !== false
-  const requiredScope = mode === 'work-only' ? 'work' : mode === 'personal-only' ? 'personal' : null
+  const requiredScope = effectiveMode === 'work-only' ? 'work' : effectiveMode === 'personal-only' ? 'personal' : null
   const allowSharedInScoped = Boolean(opts.allowSharedInAccountMode)
 
   const accounts = {}
@@ -399,7 +438,7 @@ export function route(rows, parent, mode = 'auto', now = Date.now(), opts = {}, 
     if (eligible.length === 1) {
       choice = eligible[0].inst.id
     } else if (eligible.length > 1) {
-      const preferred = (mode === 'auto' && (parentInfo.scope === 'work' || parentInfo.scope === 'personal'))
+      const preferred = (effectiveMode === 'auto' && (parentInfo.scope === 'work' || parentInfo.scope === 'personal'))
         ? eligible.find(e => e.inst.scope === parentInfo.scope)
         : null
 
@@ -427,20 +466,36 @@ export function route(rows, parent, mode = 'auto', now = Date.now(), opts = {}, 
     bands[family] = choice ? accounts[choice].band : 'unavailable'
   }
 
-  const result = { mode, parent, targets, bands, accounts }
+  const result = { mode: effectiveMode, parent, targets, bands, accounts }
   if (Object.keys(refreshReasons).length > 0) result.refreshReasons = refreshReasons
 
-  let relevantRefreshableFamilies = Object.keys(refreshReasons)
+  const stepDef = opts.role ? cfg.steps[opts.role] : null
+  if (opts.role && !stepDef) throw Error(`Unknown step/role: ${opts.role}`)
+  const effectiveOnlyFamily = resolveOnlyFamily(parentInfo, stepDef, opts, cfg)
+  if (opts.singleProvider) {
+    result.singleProvider = true
+    result.pinnedFamily = parentInfo.family
+  }
+  if (effectiveOnlyFamily) {
+    result.onlyFamily = effectiveOnlyFamily
+  }
+
+  let relevantRefreshableFamilies = effectiveOnlyFamily
+    ? (refreshReasons[effectiveOnlyFamily] ? [effectiveOnlyFamily] : [])
+    : Object.keys(refreshReasons)
   if (opts.role) {
     result.resolved = resolveRole(result, opts.role, {
       excludeFamilies: opts.excludeFamilies,
+      onlyFamily: effectiveOnlyFamily,
       allowConstrained: opts.allowConstrained,
       tier: opts.tier,
     }, cfg)
-    const stepDef = cfg.steps[opts.role]
+    if (opts.singleProvider && isCouncilStep(stepDef)) {
+      result.resolved.councilMultiProvider = true
+    }
     const excludeFamilies = new Set(opts.excludeFamilies ?? [])
     const candidateFamilies = [...new Set(stepCandidates(stepDef, opts, cfg).map(c => c.family))]
-      .filter(f => !excludeFamilies.has(f))
+      .filter(f => !excludeFamilies.has(f) && (!effectiveOnlyFamily || f === effectiveOnlyFamily))
     // Refresh only when it could improve the route: no route, a higher-priority family was skipped,
     // or the chosen family is in conserve and has a stale sibling account.
     const { family: chosen, band } = result.resolved
@@ -459,16 +514,17 @@ export function route(rows, parent, mode = 'auto', now = Date.now(), opts = {}, 
   return result
 }
 
-export async function routeWithRefresh(parent, mode = 'auto', opts = {}, cfg = FLOW_CONFIG, deps = {}) {
+export async function routeWithRefresh(parent, mode, opts = {}, cfg = FLOW_CONFIG, deps = {}) {
+  const effectiveMode = mode ?? cfg.routing?.defaultMode ?? 'auto'
   const fetchRows = deps.fetchProviders ?? providers
   const doRefresh = deps.refreshProviders ?? refreshProviders
   const nowFn = deps.now ?? (() => Date.now())
 
-  let result = route(await fetchRows(), parent, mode, nowFn(), opts, cfg)
+  let result = route(await fetchRows(), parent, effectiveMode, nowFn(), opts, cfg)
   if (result.needsRefresh && opts.autoRefresh !== false) {
     const refreshed = await doRefresh()
     if (refreshed) {
-      result = route(await fetchRows(), parent, mode, nowFn(), opts, cfg)
+      result = route(await fetchRows(), parent, effectiveMode, nowFn(), opts, cfg)
       result.refreshed = true
       if (result.needsRefresh) {
         result.refreshAction = 'Snapshot remained stale/unavailable after automatic refresh; check Usage -> Limits in T3 Code.'
@@ -478,19 +534,35 @@ export async function routeWithRefresh(parent, mode = 'auto', opts = {}, cfg = F
   return result
 }
 
-export function summarizeConfig(cfg = FLOW_CONFIG) {
+export function summarizeConfig(cfg = FLOW_CONFIG, opts = {}) {
+  const onlyFamily = opts.onlyFamily ?? null
+  if (onlyFamily && !cfg.providers[onlyFamily]) {
+    throw Error(`Unknown provider family for --only-family: ${onlyFamily}`)
+  }
   const lines = []
-  lines.push(`Flow config (schema v${cfg.$schema_version ?? '?'})`)
+  lines.push(`Flow config (schema v${cfg.$schema_version ?? '?'})${onlyFamily ? ` [single-provider: ${onlyFamily}, council: multi-provider]` : ''}`)
   lines.push('')
   lines.push('Step-to-Model Assignments:')
   for (const [name, step] of Object.entries(cfg.steps)) {
+    if (onlyFamily && !isCouncilStep(step)) {
+      const cands = stepCandidates(step, {}, cfg).filter(c => c.family === onlyFamily)
+      if (cands.length === 0) {
+        lines.push(`  [${step.phase}] ${name}: (no ${onlyFamily} model configured)`)
+      } else {
+        const [p, ...alts] = cands
+        const altStr = alts.length ? ` | fallback: ${alts.map(e => `${e.model} (${e.effort})`).join(', ')}` : ''
+        lines.push(`  [${step.phase}] ${name}: ${p.family}/${p.model} (${p.effort})${altStr}`)
+      }
+      continue
+    }
     const p = expandModelRef(step.primary, cfg)
     const alts = (step.alternatives ?? []).map(a => {
       const e = expandModelRef(a, cfg)
       return `${e.model} (${e.effort})`
     })
     const altStr = alts.length ? ` | fallback: ${alts.join(', ')}` : ''
-    lines.push(`  [${step.phase}] ${name}: ${p.family}/${p.model} (${p.effort})${altStr}`)
+    const councilNote = (onlyFamily && isCouncilStep(step)) ? ' [multi-provider council]' : ''
+    lines.push(`  [${step.phase}] ${name}: ${p.family}/${p.model} (${p.effort})${altStr}${councilNote}`)
   }
   lines.push('')
   lines.push('Providers:')
@@ -515,6 +587,12 @@ function parseCli(argv) {
     } else if (arg === '--exclude-family') {
       const v = argv[++i]
       if (v) opts.excludeFamilies.push(...v.split(',').filter(Boolean))
+    } else if (arg === '--single-provider') {
+      opts.singleProvider = true
+    } else if (arg === '--only-family') {
+      const v = argv[++i]
+      if (!v) throw Error('--only-family requires a provider family name')
+      opts.onlyFamily = v
     } else if (arg === '--no-fallback') {
       opts.allowConstrained = false
     } else if (arg === '--no-refresh') {
@@ -531,7 +609,7 @@ function parseCli(argv) {
       positional.push(arg)
     }
   }
-  return { parent: positional[0], mode: positional[1] ?? 'auto', opts }
+  return { parent: positional[0], mode: positional[1], opts }
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -542,7 +620,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
       validateConfig(cfg)
       console.log(`Config valid (${opts.configPath ?? DEFAULT_CONFIG_PATH}): ${Object.keys(cfg.providers).length} providers, ${Object.keys(cfg.models).length} model aliases, ${Object.keys(cfg.steps).length} steps.`)
     } else if (opts.summary) {
-      console.log(summarizeConfig(cfg))
+      console.log(summarizeConfig(cfg, opts))
     } else {
       console.log(JSON.stringify(await routeWithRefresh(parent, mode, opts, cfg), null, 2))
     }

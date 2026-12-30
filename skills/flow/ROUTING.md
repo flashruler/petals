@@ -15,22 +15,26 @@ Keep orchestration fixed on the thread's `inheritedProviderInstanceId`. Never mo
 
 - The preferred default orchestrator (standard and `deep` tiers) and any per-provider overrides are defined under `orchestration` in [flow.config.json](flow.config.json).
 - Call `orchestrator_capabilities` once per thread and reuse the result. Only re-call with `{ refresh: true }` if `route.mjs` reports `needsRefresh: true` (stale/expired/missing quota snapshot) or after a provider error.
-- Preserve `inheritedProviderInstanceId`, routing `mode` (`auto`, `work-only`, `personal-only`), and complexity profile across phases and worktree handoffs. Verify a matching parent on resume.
+- Preserve `inheritedProviderInstanceId`, routing `mode` (`auto`, `work-only`, `personal-only`), `single-provider` (`solo`) mode if active, and complexity profile across phases and worktree handoffs. Verify a matching parent on resume.
 
 ## Pre-dispatch lookup
 
 Immediately before every new delegation or parallel batch (including retries, verification, and final council), resolve the exact target via `route.mjs`:
 
 ```bash
-node ~/.codex/skills/flow/scripts/route.mjs <inheritedProviderInstanceId> <mode> --role <step_key> [--tier deep] [--exclude-family <family>]
+node ~/.codex/skills/flow/scripts/route.mjs <inheritedProviderInstanceId> [<mode>] --role <step_key> [--tier deep] [--exclude-family <family>] [--single-provider]
 ```
+
+Omit `<mode>` to use `routing.defaultMode` from [flow.config.json](flow.config.json) (defaults to `auto`), or pass `auto`, `work-only`, or `personal-only` explicitly.
 
 Examples:
 - `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role implementer_complex`
 - `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role step_reviewer --exclude-family <implementerFamily>`
+- `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role step_reviewer --single-provider` *(solo mode: pinned to parent family, omit `--exclude-family`)*
 - `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role verifier --exclude-family <implementerFamily>`
 - `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role validator`
 - `node ~/.codex/skills/flow/scripts/route.mjs <parent> auto --role orchestrator --tier deep`
+- `node ~/.codex/skills/flow/scripts/route.mjs --summary --only-family claude` *(inspect single-provider assignments)*
 
 Verify the selected `providerInstanceId` supports the returned `model` and `options` in `orchestrator_capabilities`. Record the selected `providerInstanceId`, `model`, and `options` with the task. Never reassign healthy or running work to chase quota. If a child dies on a transient provider error (5xx, timeout, live 429), follow "Runtime failure recovery" in [delegation.md](references/delegation.md).
 
@@ -46,6 +50,10 @@ Provider instances in `flow.config.json` declare `scope`: `"work"`, `"personal"`
   - Restrict delegates strictly to instances matching that scope.
   - Exclude `shared` instances when `excludeSharedFromScopedModes` is `true`, unless explicitly authorized (`--allow-shared`). This excludes `antigravity`, so `council_lead` has no route in scoped runs: get user approval for either `--allow-shared` or a reduced council profile.
   - If the user requires the entire workflow on one account and the parent differs, explain before proceeding.
+- **`--single-provider` (`$petals-solo` / `solo` mode):**
+  - Pins all non-council steps strictly to the parent thread's provider family (never spills over to another provider family if the pinned family hits `reserve`, and ignores stale snapshots on unused families).
+  - Omit `--exclude-family` in single-provider mode (`route.mjs` fails closed if both exclude the pinned family).
+  - Final `$council` seats (`phase: "council"`) remain multi-provider even if `--single-provider` is passed, bringing in the other configured providers for blind review. Use `--only-family <family>` only when you need a strict family filter on any step.
 
 ## Capacity bands and fail-closed safety
 

@@ -32,5 +32,5 @@ Each provider family's effort option key (`effortOption`) is configured in `prov
 
 ## Worktree and cross-worktree review handoffs
 
-- In Git, never implement on `master`, `main`, `prod`, `production`, `uat`, `staging`, or `dev`. Call `t3_worktree_status` first and stay in an already attached safe worktree; otherwise use a linked worktree (`t3_worktree_handoff` last in the turn) with a `feat/`, `fix/`, or `chore/` branch, current local `HEAD` as `baseRef`, `startFromOrigin: false`, and a `continuationPrompt` preserving the routing mode, `inheritedProviderInstanceId`, complexity profile, and approved plan.
+- In Git, never implement on `master`, `main`, `prod`, `production`, `uat`, `staging`, or `dev`. Call `t3_worktree_status` first and stay in an already attached safe worktree; otherwise use a linked worktree (`t3_worktree_handoff` last in the turn) with a `feat/`, `fix/`, or `chore/` branch, current local `HEAD` as `baseRef`, `startFromOrigin: false`, and a `continuationPrompt` preserving the routing mode, `single-provider` (`solo`) mode if active, `inheritedProviderInstanceId`, complexity profile, and approved plan.
 - When delegating a review to an agent in a separate worktree or remote checkout, supply an accessible commit or full `git diff --binary` patch including new files and uncommitted edits.

@@ -70,3 +70,10 @@ test('--recent and --summary report runs, skip corrupt lines, and handle a missi
   assert.match(stdout, /model-b: uses=2, rework=3/)
   assert.match(stdout, /model-a: uses=1, rework=0/)
 })
+
+test('singleProvider boolean is validated and surfaced in --recent', () => {
+  const file = join(dir, 'solo.jsonl')
+  assert.equal(cli(file, ['append', '--json', JSON.stringify({ ...base, singleProvider: 'yes' })]).status, 1)
+  assert.equal(cli(file, ['append', '--json', JSON.stringify({ ...base, singleProvider: true })]).status, 0)
+  assert.match(cli(file, ['--recent', '1']).stdout, /standard\[solo\]/)
+})

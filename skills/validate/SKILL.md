@@ -38,9 +38,9 @@ Follow the discovery matrix in `~/.codex/skills/flow/references/validation.md` t
    - **API / CLI / Desktop:** Give each subagent an isolated temp directory, distinct test account/tenant, or non-colliding port.
 3. **Route validator subagents:** Resolve each validator via:
    ```bash
-   node ~/.codex/skills/flow/scripts/route.mjs <parent> <mode> --role validator
+   node ~/.codex/skills/flow/scripts/route.mjs <parent> <mode> --role validator [--single-provider]
    ```
-   Each validator runs as a fresh read-only QA subagent (`role: "test"`, isolated from implementation history; no `--exclude-family` unless explicitly requested, so the configured QA driver runs consistently across tiers). Launch one subagent per affected surface concurrently with:
+   Each validator runs as a fresh read-only QA subagent (`role: "test"`, isolated from implementation history; no `--exclude-family` unless explicitly requested, so the configured QA driver runs consistently across tiers; pass `--single-provider` in `solo` mode). Launch one subagent per affected surface concurrently with:
    - The user-facing objective, acceptance criteria, and summary of what changed
    - Exact surface ownership, device/port/URL details, and local test credentials/endpoints (never pasting secrets unnecessarily; point to local test account files when appropriate)
    - Required consumer journeys + adversarial probes to run

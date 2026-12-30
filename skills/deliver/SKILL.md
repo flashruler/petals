@@ -22,12 +22,16 @@ If `$council` has not approved the current state (or edits occurred after approv
 
 1. **Preflight check.**
    - Verify current branch is a named feature/fix/chore branch (never push directly to `main`, `master`, `prod`, `production`, `uat`, `staging`, or `dev`).
-   - Check `git status`, `git diff`, and `git log` against the base branch. Confirm no stray scratch files, debug logs, or secrets are staged.
+   - Check `git status`, `git diff`, and `git log` against the base branch. Confirm no stray scratch files, debug logs, secrets, or local planning/spec artifacts (`specs/`, `agent-os/specs/`, `ship-plan-progress.md`, `baseline.md`, `verification.md`) are staged unless the repo already tracks them or the user explicitly asks to commit them.
    - Ensure required local verification (`$prove` / test suite) passes on `HEAD`.
 2. **Create or update PR.**
    - Push the branch cleanly (no force-push unless the user explicitly approves or it's an unshared rebase they asked for).
    - Use T3 `pull_request_create` (or `gh` only if T3 PR tools are absent or user requests it), and call `link_pull_request` with the full PR URL if created/updated outside `pull_request_create`.
-   - Write a crisp PR description: objective, key changes, verification evidence (`$prove` / `$blast-radius`), and council/review summary.
+   - Write a reviewer-grade PR description built from the actual `git diff`, ledger, and observed verification outputs (never a raw copy-paste of a high-level Owner's brief), using four sections in order:
+     1. **`## Summary`** — 1–2 sentences naming concrete scope, IDs/requirements, and release/prerequisite context (including any release-target callout when applicable).
+     2. **`## Changes`** — grouped under explicit `###` workstream/requirement subheadings (not one flat bullet list); every bullet names exact repo-relative file paths, key functions/hooks/types/components, behavioral invariants/guards, deletions, and preserved behavior (plus **`### Standards & Compatibility`** when applicable).
+     3. **`## Verification`** — exact commands and pass/fail counts for owning/targeted suites, full test suite, typecheck/lint/build (separating pre-existing failures by `path:line` and base SHA), council decision summary, and live/`$validate`/E2E runs split into explicit **`Passed:`** and **`Not verified live:`** lines (including browser/platform limitations).
+     4. **`## Follow-up notes (Out of scope for this PR)`** — concrete deferred technical items and known non-blocking caveats/risks.
 3. **Monitor CI and review feedback (Babysit PR).**
    - Use `watch_pull_request` (`until: "checks"` in `full-stop`, `until: "merged"` in `full-send`) to wait reactively on checks and reviews—never `sleep`, poll loops, or `gh --watch`.
    - When CI fails, inspect logs with `ci_logs`. Optionally route the `mechanical` step via `route.mjs` to classify bulky CI logs into root causes vs flakes.

@@ -92,11 +92,11 @@ Create `{spec-path}/` and save the approved planning artifacts:
 
 - **Depends on:** Task 1
 - **Complexity tier:** `routine`
-- **Worker ownership:** `{spec-path}/baseline.md` and the test files named below
+- **Worker ownership:** `{spec-path}/baseline.md` and exact test file paths (`path/to/suite.test.ts`, ...)
 - **Work:** Record baseline results on unchanged production code. Demonstrate the reported behavior with a behavioral test or runtime check. Capture the cause of any expected failure. Leave production code unchanged.
-- **Reproduction tests:** [Permanent suite for each case, named for the behavior. If a temporary harness is needed, say why and name the permanent suite each case ends up in. Fix tasks add that coverage in their own suites and leave the harness alone; `$ship-plan` deletes it during test cleanup. Never leave the choice as "keep or fold".]
+- **Reproduction tests:** [Exact permanent test file path and behavior covered for each case. If a temporary harness is needed, say why and name the exact permanent suite each case ends up in. Fix tasks add that coverage in their own suites and leave the harness alone; `$ship-plan` deletes it during test cleanup. Never leave the choice as "keep or fold".]
 - **Acceptance:** The initial state is recorded. For a bug, the check fails for the reported reason. For a new feature, record the missing behavior. For a refactor, the characterization check passes.
-- **Validation:** [Command or runtime steps and evidence]
+- **Validation:** [Exact runnable command(s) or runtime steps and expected output]
 
 ## Wave 1
 
@@ -104,10 +104,10 @@ Create `{spec-path}/` and save the approved planning artifacts:
 
 - **Depends on:** Task 2
 - **Complexity tier:** `{mechanical | routine | scoped | complex | critical}`
-- **Worker ownership:** {files or areas}
-- **Work:** [Smallest sufficient change]
+- **Worker ownership:** [Exact repo-relative file paths for existing edits, new files, and test suites — never vague area labels like "store" or "corresponding tests"]
+- **Work:** [Smallest sufficient change with settled contracts: exact store/API signatures, type or modality mappings, state transitions, edge-case/failure guards, and invariants so a fresh implementer does not have to invent architecture]
 - **Acceptance:** [Observable result and any behavior that must remain unchanged]
-- **Validation:** [Command or concrete manual check and expected result]
+- **Validation:** [Required on every task: exact runnable command(s) or concrete runtime check and expected result]
 ```
 
 Use Task 2 for behavior changes and when a baseline is needed. Omit it for documentation-only or other work with no relevant baseline. Renumber tasks and update dependencies accordingly. Repeat the task format only as needed. Resolve uncertain ownership before editing.

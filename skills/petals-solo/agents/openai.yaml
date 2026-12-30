@@ -1,0 +1,4 @@
+interface:
+  display_name: "Petals Solo"
+  short_description: "Single-provider Petals workflow with multi-provider final council"
+  default_prompt: "Use $petals-solo to run Petals on this provider only, bringing in other providers only for final council."
